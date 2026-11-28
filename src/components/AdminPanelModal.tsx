@@ -1,0 +1,1378 @@
+import React, { useState } from 'react';
+import {
+  Ban,
+  Bot,
+  Check,
+  Crown,
+  KeyRound,
+  Lock,
+  MessageSquareOff,
+  Palette,
+  Plus,
+  Search,
+  Settings,
+  Shield,
+  Trash2,
+  Unlock,
+  User,
+  UserCheck,
+  UserX,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import {
+  BUBBLE_COLOR_PRESETS,
+  type AdminLogEntry,
+  type BotSettings,
+  type ChatRoom,
+  type RankConfig,
+  type RankId,
+  type UserProfile,
+} from '../types';
+
+interface AdminPanelModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  adminToken: string | null;
+  onAdminLoginSuccess: (
+    token: string,
+    fullRooms: ChatRoom[],
+    ranks: RankConfig[],
+    logs: AdminLogEntry[],
+    botSettings?: BotSettings
+  ) => void;
+  currentUser: UserProfile;
+  users: UserProfile[];
+  ranks: RankConfig[];
+  rooms: ChatRoom[];
+  activeRoom: ChatRoom;
+  adminLogs: AdminLogEntry[];
+  botSettings: BotSettings;
+  onBotsUpdated: (next: BotSettings, botUsers?: UserProfile[]) => void;
+  initialTab?: 'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'logs';
+  initialTargetUserId?: string | null;
+  onRefreshState: (data: {
+    rooms?: ChatRoom[];
+    ranks?: RankConfig[];
+    user?: UserProfile;
+    clearRoomId?: string;
+  }) => void;
+  onSwitchRoom: (roomId: string) => void;
+}
+
+export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
+  isOpen,
+  onClose,
+  adminToken,
+  onAdminLoginSuccess,
+  currentUser,
+  users,
+  ranks,
+  rooms,
+  activeRoom,
+  adminLogs,
+  botSettings,
+  onBotsUpdated,
+  initialTab = 'users',
+  initialTargetUserId = null,
+  onRefreshState,
+  onSwitchRoom,
+}) => {
+  const [passcodeInput, setPasscodeInput] = useState('');
+  const [loginError, setLoginError] = useState('');
+  const [loggingIn, setLoggingIn] = useState(false);
+
+  const [tab, setTab] = useState<'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'logs'>(initialTab);
+  const [userSearch, setUserSearch] = useState('');
+  const [statusNotice, setStatusNotice] = useState('');
+  const [actionError, setActionError] = useState('');
+
+  // Room & Bots form state
+  const [roomDraft, setRoomDraft] = useState<ChatRoom>(activeRoom);
+  const [botsDraft, setBotsDraft] = useState<BotSettings>(botSettings);
+  const [savingBots, setSavingBots] = useState(false);
+  const [newBannedWord, setNewBannedWord] = useState('');
+  const [newRoomName, setNewRoomName] = useState('');
+  const [newRoomTopic, setNewRoomTopic] = useState('');
+  const [newAdminPasscode, setNewAdminPasscode] = useState('');
+
+  // Keep roomDraft updated when activeRoom changes
+  React.useEffect(() => {
+    setRoomDraft(activeRoom);
+  }, [activeRoom]);
+
+  React.useEffect(() => {
+    setBotsDraft(botSettings);
+  }, [botSettings]);
+
+  React.useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, isOpen]);
+
+  React.useEffect(() => {
+    if (!isOpen) return;
+    if (initialTargetUserId) {
+      const target = users.find((u) => u.id === initialTargetUserId);
+      if (target) setUserSearch(target.name);
+    } else {
+      setUserSearch('');
+    }
+  }, [initialTargetUserId, isOpen, users]);
+
+  if (!isOpen) return null;
+
+  const currentRank = ranks.find((r) => r.id === currentUser.rankId) || ranks[0];
+  const hasRankModPower =
+    currentRank.permissions.canKick ||
+    currentRank.permissions.canMute ||
+    currentRank.permissions.canBan ||
+    currentRank.permissions.canManageRooms ||
+    currentRank.permissions.canManageRanks;
+
+  const isUnlocked = Boolean(adminToken) || hasRankModPower;
+
+  const authHeaders = (): Record<string, string> => {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (adminToken) headers.Authorization = `Bearer ${adminToken}`;
+    return headers;
+  };
+
+  const showNotice = (msg: string) => {
+    setActionError('');
+    setStatusNotice(msg);
+    setTimeout(() => setStatusNotice(''), 3000);
+  };
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setLoginError('');
+    setLoggingIn(true);
+    try {
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passcode: passcodeInput }),
+      });
+      const data = (await res.json()) as {
+        token?: string;
+        rooms?: ChatRoom[];
+        ranks?: RankConfig[];
+        adminLogs?: AdminLogEntry[];
+        botSettings?: BotSettings;
+        error?: string;
+      };
+      if (!res.ok || !data.token) {
+        setLoginError(data.error || 'كلمة المرور غير صحيحة');
+        return;
+      }
+      setPasscodeInput('');
+      onAdminLoginSuccess(
+        data.token,
+        data.rooms || rooms,
+        data.ranks || ranks,
+        data.adminLogs || [],
+        data.botSettings
+      );
+    } catch {
+      setLoginError('تعذر الاتصال بالخادم');
+    } finally {
+      setLoggingIn(false);
+    }
+  };
+
+  const postAdmin = async (url: string, body: Record<string, unknown>) => {
+    setActionError('');
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: authHeaders(),
+      body: JSON.stringify({ ...body, actorUserId: currentUser.id }),
+    });
+    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      throw new Error((data.error as string) || 'فشلت العملية');
+    }
+    return data;
+  };
+
+  const handleKick = async (user: UserProfile) => {
+    try {
+      await postAdmin('/api/admin/kick', {
+        targetUserId: user.id,
+        reason: 'طرد إداري من الروم',
+      });
+      showNotice(`تم طرد ${user.name}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر الطرد');
+    }
+  };
+
+  const handleMuteToggle = async (user: UserProfile) => {
+    try {
+      const data = await postAdmin('/api/admin/mute', {
+        targetUserId: user.id,
+        isMuted: !user.isMuted,
+        reason: !user.isMuted ? 'كتم إداري' : '',
+      });
+      if (data.user) onRefreshState({ user: data.user as UserProfile });
+      showNotice(!user.isMuted ? `تم كتم ${user.name}` : `تم فك الكتم عن ${user.name}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر الكتم');
+    }
+  };
+
+  const handleBanToggle = async (user: UserProfile) => {
+    try {
+      const data = await postAdmin('/api/admin/ban', {
+        targetUserId: user.id,
+        isBanned: !user.isBanned,
+        reason: !user.isBanned ? 'حظر من الإدارة' : '',
+      });
+      if (data.user) onRefreshState({ user: data.user as UserProfile });
+      showNotice(!user.isBanned ? `تم حظر ${user.name}` : `تم فك الحظر عن ${user.name}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر الحظر');
+    }
+  };
+
+  const handleSetRank = async (user: UserProfile, rankId: RankId) => {
+    try {
+      const data = await postAdmin('/api/admin/set-rank', {
+        targetUserId: user.id,
+        rankId,
+      });
+      if (data.user) onRefreshState({ user: data.user as UserProfile });
+      showNotice(`تم تحديث رتبة ${user.name}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر تغيير الرتبة');
+    }
+  };
+
+  const handleSetUserBubbleColor = async (user: UserProfile, color: string) => {
+    try {
+      const data = await postAdmin('/api/admin/set-rank', {
+        targetUserId: user.id,
+        customBubbleColor: color,
+      });
+      if (data.user) onRefreshState({ user: data.user as UserProfile });
+      showNotice(`تم تحديث لون دردشة ${user.name}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر تغيير اللون');
+    }
+  };
+
+  const handleUpdateRank = async (updatedRank: RankConfig) => {
+    try {
+      const data = await postAdmin('/api/admin/update-rank', { rank: updatedRank });
+      if (data.ranks) onRefreshState({ ranks: data.ranks as RankConfig[] });
+      showNotice(`تم حفظ إعدادات رتبة ${updatedRank.name}`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر حفظ الرتبة');
+    }
+  };
+
+  const handleSaveRoom = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    try {
+      const data = await postAdmin('/api/admin/update-room', { room: roomDraft });
+      if (data.room) {
+        const updatedRoom = data.room as ChatRoom;
+        onRefreshState({
+          rooms: rooms.map((r) => (r.id === updatedRoom.id ? updatedRoom : r)),
+        });
+      }
+      showNotice('تم حفظ جميع إعدادات الروم بنجاح');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر حفظ إعدادات الروم');
+    }
+  };
+
+  const handleCreateRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newRoomName.trim()) return;
+    try {
+      const data = await postAdmin('/api/admin/create-room', {
+        name: newRoomName.trim(),
+        topic: newRoomTopic.trim(),
+      });
+      if (data.room) {
+        onRefreshState({ rooms: [...rooms, data.room as ChatRoom] });
+      }
+      setNewRoomName('');
+      setNewRoomTopic('');
+      showNotice('تم إنشاء الغرفة الجديدة');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر إنشاء الغرفة');
+    }
+  };
+
+  const handleDeleteRoom = async (roomId: string) => {
+    try {
+      await postAdmin('/api/admin/delete-room', { roomId });
+      onRefreshState({ rooms: rooms.filter((r) => r.id !== roomId) });
+      showNotice('تم حذف الغرفة');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر حذف الغرفة');
+    }
+  };
+
+  const handleClearRoom = async () => {
+    try {
+      await postAdmin('/api/admin/clear-room', { roomId: activeRoom.id });
+      onRefreshState({ clearRoomId: activeRoom.id });
+      showNotice('تم مسح جميع رسائل الروم');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر مسح الرسائل');
+    }
+  };
+
+  const handleChangeAdminPasscode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newAdminPasscode.trim()) return;
+    try {
+      await postAdmin('/api/admin/change-passcode', { newPasscode: newAdminPasscode });
+      setNewAdminPasscode('');
+      showNotice('تم تحديث كلمة مرور الإدارة');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر تغيير كلمة المرور');
+    }
+  };
+
+  const handleSaveBots = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingBots(true);
+    try {
+      const data = await postAdmin('/api/admin/bots', { botSettings: botsDraft });
+      if (data.botSettings) {
+        onBotsUpdated(
+          data.botSettings as BotSettings,
+          Array.isArray(data.users) ? (data.users as UserProfile[]) : undefined
+        );
+      }
+      showNotice('تم حفظ إعدادات البوتات وتفعيلها بنجاح');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر حفظ إعدادات البوتات');
+    } finally {
+      setSavingBots(false);
+    }
+  };
+
+  const filteredUsers = users.filter((u) => {
+    const q = userSearch.trim().toLowerCase();
+    if (!q) return true;
+    return u.name.toLowerCase().includes(q) || u.status.toLowerCase().includes(q);
+  });
+
+  const sortedUsers = [...filteredUsers].sort((a, b) => {
+    if (a.isOnline !== b.isOnline) return a.isOnline ? -1 : 1;
+    const ra = ranks.find((r) => r.id === a.rankId)?.order || 1;
+    const rb = ranks.find((r) => r.id === b.rankId)?.order || 1;
+    return rb - ra;
+  });
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-2 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-4xl max-h-[92vh] bg-[#121212] border border-neutral-800 rounded-2xl flex flex-col overflow-hidden text-right"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Modal Header */}
+        <div className="px-5 py-4 border-b border-neutral-800 flex items-center justify-between gap-4 shrink-0 bg-[#0a0a0a]">
+          <div className="flex items-center gap-2.5">
+            <Shield className="w-5 h-5 text-amber-400" />
+            <h2 className="text-lg font-bold text-white">لوحة الإدارة والتحكم الكامل</h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Passcode Gate if not unlocked */}
+        {!isUnlocked ? (
+          <div className="p-6 sm:p-10 flex flex-col items-center justify-center">
+            <div className="w-16 h-16 rounded-full bg-neutral-900 border border-neutral-700 flex items-center justify-center mb-4">
+              <KeyRound className="w-8 h-8 text-amber-400" />
+            </div>
+            <h3 className="text-lg font-bold text-white mb-1">دخول قسم الإدارة</h3>
+            <p className="text-sm text-neutral-400 mb-6 text-center">
+              أدخل رمز الإدارة السري للتحكم في الروم والرتب والحظر والطرد والكتم
+            </p>
+            <form onSubmit={handleLogin} className="w-full max-w-xs space-y-4">
+              <input
+                type="password"
+                inputMode="numeric"
+                value={passcodeInput}
+                onChange={(e) => setPasscodeInput(e.target.value)}
+                placeholder="كلمة المرور"
+                autoFocus
+                className="w-full bg-black border border-neutral-700 focus:border-white rounded-xl px-4 py-3 text-center text-xl tracking-[0.3em] text-white focus:outline-none"
+              />
+              {loginError && (
+                <p className="text-red-400 text-sm text-center">{loginError}</p>
+              )}
+              <button
+                type="submit"
+                disabled={loggingIn || !passcodeInput.trim()}
+                className="w-full h-12 rounded-xl bg-white hover:bg-neutral-200 text-black font-bold text-sm transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {loggingIn ? 'جاري التحقق...' : 'دخول الإدارة'}
+              </button>
+            </form>
+          </div>
+        ) : (
+          <>
+            {/* Navigation Tabs */}
+            <div className="px-4 py-2.5 border-b border-neutral-800 flex items-center gap-1.5 overflow-x-auto bg-[#0d0d0d] shrink-0">
+              <button
+                type="button"
+                onClick={() => setTab('users')}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                  tab === 'users'
+                    ? 'bg-white text-black'
+                    : 'text-neutral-300 hover:bg-neutral-800'
+                }`}
+              >
+                <UserCheck className="w-4 h-4" />
+                <span>الأعضاء والرقابة</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('ranks')}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                  tab === 'ranks'
+                    ? 'bg-white text-black'
+                    : 'text-neutral-300 hover:bg-neutral-800'
+                }`}
+              >
+                <Crown className="w-4 h-4" />
+                <span>الرتب والتفعيل (13)</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('room')}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                  tab === 'room'
+                    ? 'bg-white text-black'
+                    : 'text-neutral-300 hover:bg-neutral-800'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+                <span>إعدادات الروم</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('rooms')}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                  tab === 'rooms'
+                    ? 'bg-white text-black'
+                    : 'text-neutral-300 hover:bg-neutral-800'
+                }`}
+              >
+                <Palette className="w-4 h-4" />
+                <span>إدارة الغرف</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('bots')}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                  tab === 'bots'
+                    ? 'bg-white text-black'
+                    : 'text-neutral-300 hover:bg-neutral-800'
+                }`}
+              >
+                <Bot className="w-4 h-4" />
+                <span>البوتات الذكية</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('logs')}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                  tab === 'logs'
+                    ? 'bg-white text-black'
+                    : 'text-neutral-300 hover:bg-neutral-800'
+                }`}
+              >
+                <KeyRound className="w-4 h-4" />
+                <span>السجل والأمان</span>
+              </button>
+            </div>
+
+            {/* Feedback Banner */}
+            {(statusNotice || actionError) && (
+              <div
+                className={`px-4 py-2 text-xs font-semibold text-center shrink-0 ${
+                  actionError ? 'bg-red-950 text-red-200' : 'bg-emerald-950 text-emerald-200'
+                }`}
+              >
+                {actionError || statusNotice}
+              </div>
+            )}
+
+            {/* Tab Content */}
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-4">
+              {/* TAB 1: USERS & MODERATION */}
+              {tab === 'users' && (
+                <div className="space-y-4">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-neutral-500 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="ابحث عن عضو بالاسم..."
+                      className="w-full bg-black border border-neutral-800 focus:border-neutral-500 rounded-xl pr-10 pl-4 py-2.5 text-sm text-white focus:outline-none"
+                    />
+                  </div>
+
+                  {sortedUsers.length === 0 ? (
+                    <div className="text-center py-8 text-neutral-500 text-sm">
+                      لا يوجد أعضاء مطابقون للبحث
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {sortedUsers.map((u) => {
+                        const uRank = ranks.find((r) => r.id === u.rankId) || ranks[0];
+                        return (
+                          <div
+                            key={u.id}
+                            className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-3.5 space-y-3"
+                          >
+                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                              <div className="flex items-center gap-3 min-w-0">
+                                <div className="w-12 h-12 rounded-full bg-white text-black overflow-hidden flex items-center justify-center shrink-0">
+                                  {u.avatarUrl ? (
+                                    <img
+                                      src={u.avatarUrl}
+                                      alt={u.name}
+                                      referrerPolicy="no-referrer"
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <User className="w-6 h-6" />
+                                  )}
+                                </div>
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="font-bold text-white text-sm truncate">
+                                      {u.name}
+                                    </span>
+                                    <span
+                                      className="text-xs font-semibold"
+                                      style={{ color: uRank.badgeColor }}
+                                    >
+                                      {uRank.name}
+                                    </span>
+                                    <span className="text-[11px] text-neutral-400">
+                                      {u.isOnline ? 'متصل' : 'غير متصل'}
+                                    </span>
+                                    {u.isBot && (
+                                      <span className="text-[11px] text-sky-400 font-semibold">
+                                        · بوت ذكي
+                                      </span>
+                                    )}
+                                    {u.isMuted && (
+                                      <span className="text-[11px] text-amber-400 font-semibold">
+                                        · مكتوم
+                                      </span>
+                                    )}
+                                    {u.isBanned && (
+                                      <span className="text-[11px] text-red-400 font-semibold">
+                                        · محظور
+                                      </span>
+                                    )}
+                                  </div>
+                                  {u.status && (
+                                    <p className="text-xs text-neutral-400 truncate mt-0.5">
+                                      {u.status}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+
+                              {/* Moderation Action Buttons */}
+                              {u.isBot ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setTab('bots')}
+                                  className="px-3 py-1.5 rounded-lg bg-sky-900/50 hover:bg-sky-800/70 text-sky-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Bot className="w-3.5 h-3.5" />
+                                  <span>إدارة البوت</span>
+                                </button>
+                              ) : (
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleMuteToggle(u)}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                                      u.isMuted
+                                        ? 'bg-emerald-900/60 text-emerald-200 hover:bg-emerald-800/70'
+                                        : 'bg-amber-900/50 text-amber-200 hover:bg-amber-800/60'
+                                    }`}
+                                  >
+                                    {u.isMuted ? (
+                                      <>
+                                        <Volume2 className="w-3.5 h-3.5" />
+                                        <span>فك الكتم</span>
+                                      </>
+                                    ) : (
+                                      <>
+                                        <VolumeX className="w-3.5 h-3.5" />
+                                        <span>كتم</span>
+                                      </>
+                                    )}
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleKick(u)}
+                                    className="px-3 py-1.5 rounded-lg bg-orange-900/50 hover:bg-orange-800/70 text-orange-200 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <UserX className="w-3.5 h-3.5" />
+                                    <span>طرد</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() => handleBanToggle(u)}
+                                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer ${
+                                      u.isBanned
+                                        ? 'bg-emerald-900/60 text-emerald-200 hover:bg-emerald-800/70'
+                                        : 'bg-red-900/60 text-red-200 hover:bg-red-800/70'
+                                    }`}
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                    <span>{u.isBanned ? 'فك الحظر' : 'حظر'}</span>
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            {/* Rank selector + Bubble color override */}
+                            <div className="pt-2 border-t border-neutral-800/80 flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-2">
+                                <label className="text-xs text-neutral-400">الرتبة:</label>
+                                <select
+                                  value={u.rankId}
+                                  onChange={(e) => handleSetRank(u, e.target.value as RankId)}
+                                  className="bg-black border border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-white"
+                                >
+                                  {ranks
+                                    .filter((r) => r.enabled || r.id === u.rankId)
+                                    .map((r) => (
+                                      <option key={r.id} value={r.id}>
+                                        {r.name}{!r.enabled ? ' (معطلة)' : ''}
+                                      </option>
+                                    ))}
+                                </select>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs text-neutral-400 ml-1">لون المستطيل:</span>
+                                {BUBBLE_COLOR_PRESETS.slice(0, 7).map((color) => (
+                                  <button
+                                    key={color}
+                                    type="button"
+                                    onClick={() => handleSetUserBubbleColor(u, color)}
+                                    title={color}
+                                    className={`w-5 h-5 rounded-sm border cursor-pointer ${
+                                      u.customBubbleColor === color
+                                        ? 'border-white scale-110'
+                                        : 'border-neutral-600'
+                                    }`}
+                                    style={{ backgroundColor: color }}
+                                  />
+                                ))}
+                                <button
+                                  type="button"
+                                  onClick={() => handleSetUserBubbleColor(u, '')}
+                                  className="text-[11px] text-neutral-400 hover:text-white px-1.5 cursor-pointer"
+                                >
+                                  افتراضي
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 2: ALL 13 RANKS ACTIVATION & CUSTOMIZATION */}
+              {tab === 'ranks' && (
+                <div className="space-y-3">
+                  <p className="text-xs text-neutral-400">
+                    تفعيل الرتب وتخصيص ألوان مستطيل الدردشة والصلاحيات لكل رتبة:
+                  </p>
+                  {ranks.map((rank) => (
+                    <div
+                      key={rank.id}
+                      className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-3.5 space-y-3"
+                    >
+                      <div className="flex items-center justify-between gap-3 flex-wrap">
+                        <div className="flex items-center gap-3">
+                          <span className="text-xs text-neutral-500 tabular-nums w-5">
+                            {rank.order}.
+                          </span>
+                          <span
+                            className="font-bold text-sm"
+                            style={{ color: rank.badgeColor }}
+                          >
+                            {rank.name}
+                          </span>
+                          <span
+                            className="px-2.5 py-0.5 rounded-md text-xs font-medium"
+                            style={{
+                              backgroundColor: rank.bubbleColor,
+                              color: rank.textColor,
+                            }}
+                          >
+                            معاينة المستطيل
+                          </span>
+                        </div>
+
+                        <div className="flex items-center gap-3">
+                          <label className="flex items-center gap-1.5 text-xs text-neutral-300 cursor-pointer">
+                            <span>لون المستطيل</span>
+                            <input
+                              type="color"
+                              value={rank.bubbleColor}
+                              onChange={(e) =>
+                                handleUpdateRank({
+                                  ...rank,
+                                  bubbleColor: e.target.value,
+                                  textColor:
+                                    e.target.value.toLowerCase() === '#ffffff'
+                                      ? '#000000'
+                                      : '#ffffff',
+                                })
+                              }
+                              className="w-7 h-7 rounded bg-transparent cursor-pointer border-0"
+                            />
+                          </label>
+
+                          <label className="flex items-center gap-1.5 text-xs text-neutral-300 cursor-pointer">
+                            <span>لون الرتبة</span>
+                            <input
+                              type="color"
+                              value={rank.badgeColor}
+                              onChange={(e) =>
+                                handleUpdateRank({ ...rank, badgeColor: e.target.value })
+                              }
+                              className="w-7 h-7 rounded bg-transparent cursor-pointer border-0"
+                            />
+                          </label>
+
+                          <button
+                            type="button"
+                            disabled={rank.id === 'member'}
+                            onClick={() =>
+                              handleUpdateRank({ ...rank, enabled: !rank.enabled })
+                            }
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                              rank.enabled
+                                ? 'bg-emerald-900/60 text-emerald-200'
+                                : 'bg-neutral-800 text-neutral-400'
+                            }`}
+                          >
+                            {rank.enabled ? (
+                              <>
+                                <Check className="w-3.5 h-3.5" />
+                                <span>مفعلة</span>
+                              </>
+                            ) : (
+                              <span>معطلة</span>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* Rank Permissions */}
+                      <div className="pt-2 border-t border-neutral-800 flex flex-wrap gap-3 text-xs text-neutral-300">
+                        {(
+                          [
+                            ['canKick', 'طرد'],
+                            ['canMute', 'كتم'],
+                            ['canBan', 'حظر'],
+                            ['canDeleteMessages', 'حذف رسائل'],
+                            ['canPinMessages', 'تثبيت رسائل'],
+                            ['canManageRooms', 'إدارة الغرف'],
+                            ['canManageRanks', 'إدارة الرتب'],
+                          ] as const
+                        ).map(([permKey, label]) => (
+                          <label key={permKey} className="flex items-center gap-1.5 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={rank.permissions[permKey]}
+                              onChange={(e) =>
+                                handleUpdateRank({
+                                  ...rank,
+                                  permissions: {
+                                    ...rank.permissions,
+                                    [permKey]: e.target.checked,
+                                  },
+                                })
+                              }
+                              className="accent-white w-3.5 h-3.5"
+                            />
+                            <span>{label}</span>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* TAB 3: FULL ROOM SETTINGS & ADD-ONS */}
+              {tab === 'room' && (
+                <form onSubmit={handleSaveRoom} className="space-y-5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-xs text-neutral-400 mb-1.5">اسم الروم</label>
+                      <input
+                        type="text"
+                        value={roomDraft.name}
+                        onChange={(e) => setRoomDraft({ ...roomDraft, name: e.target.value })}
+                        className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs text-neutral-400 mb-1.5">
+                        وصف / موضوع الروم
+                      </label>
+                      <input
+                        type="text"
+                        value={roomDraft.topic}
+                        onChange={(e) => setRoomDraft({ ...roomDraft, topic: e.target.value })}
+                        className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs text-neutral-400 mb-1.5">
+                      الرسالة المثبتة / إعلان الروم (تظهر أعلى الدردشة)
+                    </label>
+                    <input
+                      type="text"
+                      value={roomDraft.pinnedMessage}
+                      onChange={(e) =>
+                        setRoomDraft({ ...roomDraft, pinnedMessage: e.target.value })
+                      }
+                      placeholder="اتركه فارغاً لإخفاء الإعلان المثبت"
+                      className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-xs text-neutral-400 mb-1.5">
+                        الوضع البطيء (ثواني)
+                      </label>
+                      <select
+                        value={roomDraft.slowModeSeconds}
+                        onChange={(e) =>
+                          setRoomDraft({
+                            ...roomDraft,
+                            slowModeSeconds: Number(e.target.value),
+                          })
+                        }
+                        className="w-full bg-black border border-neutral-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none"
+                      >
+                        <option value={0}>بدون تأخير (0 ثانية)</option>
+                        <option value={3}>3 ثوانٍ</option>
+                        <option value={5}>5 ثوانٍ</option>
+                        <option value={10}>10 ثوانٍ</option>
+                        <option value={30}>30 ثانية</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs text-neutral-400 mb-1.5">
+                        كلمة مرور دخول الروم (اختياري)
+                      </label>
+                      <input
+                        type="text"
+                        value={roomDraft.password || ''}
+                        onChange={(e) =>
+                          setRoomDraft({ ...roomDraft, password: e.target.value })
+                        }
+                        placeholder="بدون كلمة مرور"
+                        className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-xs text-neutral-400 mb-1.5">
+                        حجم خط الدردشة
+                      </label>
+                      <select
+                        value={roomDraft.fontSize}
+                        onChange={(e) =>
+                          setRoomDraft({
+                            ...roomDraft,
+                            fontSize: e.target.value as 'sm' | 'base' | 'lg',
+                          })
+                        }
+                        className="w-full bg-black border border-neutral-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none"
+                      >
+                        <option value="sm">صغير</option>
+                        <option value="base">متوسط (قياسي)</option>
+                        <option value="lg">كبير</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Feature Toggles */}
+                  <div className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-4 space-y-3">
+                    <h4 className="text-sm font-bold text-white mb-2">
+                      تفعيل / تعطيل خصائص وإضافات الروم
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
+                      {(
+                        [
+                          ['isLocked', 'قفل الروم (منع إرسال الأعضاء)'],
+                          ['allowPhotos', 'السماح بإرسال الصور'],
+                          ['allowVideos', 'السماح بإرسال الفيديو'],
+                          ['allowEmojis', 'السماح بالإيموجي والملصقات'],
+                          ['allowVoice', 'السماح بالرسائل الصوتية والمايك'],
+                          ['allowPrivateChat', 'السماح بالمحادثات الخاصة'],
+                          ['blockLinks', 'منع إرسال الروابط'],
+                        ] as const
+                      ).map(([key, label]) => (
+                        <label
+                          key={key}
+                          className="flex items-center justify-between bg-black/60 px-3.5 py-2.5 rounded-lg cursor-pointer"
+                        >
+                          <span className="text-neutral-200">{label}</span>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(roomDraft[key])}
+                            onChange={(e) =>
+                              setRoomDraft({ ...roomDraft, [key]: e.target.checked })
+                            }
+                            className="accent-white w-4 h-4"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Background & Accent Color */}
+                  <div className="flex flex-wrap items-center gap-6 bg-[#1b1b1b] border border-neutral-800 rounded-xl p-4">
+                    <label className="flex items-center gap-2 text-sm text-neutral-200 cursor-pointer">
+                      <span>خلفية الروم:</span>
+                      <input
+                        type="color"
+                        value={roomDraft.backgroundColor}
+                        onChange={(e) =>
+                          setRoomDraft({ ...roomDraft, backgroundColor: e.target.value })
+                        }
+                        className="w-8 h-8 rounded cursor-pointer border-0 bg-transparent"
+                      />
+                    </label>
+                    <label className="flex items-center gap-2 text-sm text-neutral-200 cursor-pointer">
+                      <span>اللون المميز:</span>
+                      <input
+                        type="color"
+                        value={roomDraft.accentColor}
+                        onChange={(e) =>
+                          setRoomDraft({ ...roomDraft, accentColor: e.target.value })
+                        }
+                        className="w-8 h-8 rounded cursor-pointer border-0 bg-transparent"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRoomDraft({
+                          ...roomDraft,
+                          backgroundColor: '#000000',
+                          accentColor: '#ffffff',
+                        })
+                      }
+                      className="text-xs text-neutral-400 hover:text-white underline cursor-pointer"
+                    >
+                      استعادة الأسود الأصلي
+                    </button>
+                  </div>
+
+                  {/* Banned Words */}
+                  <div className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-4 space-y-3">
+                    <h4 className="text-sm font-bold text-white">فلتر الكلمات الممنوعة</h4>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={newBannedWord}
+                        onChange={(e) => setNewBannedWord(e.target.value)}
+                        placeholder="أضف كلمة ممنوعة..."
+                        className="flex-1 bg-black border border-neutral-800 rounded-lg px-3 py-2 text-sm text-white focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!newBannedWord.trim()) return;
+                          if (!roomDraft.bannedWords.includes(newBannedWord.trim())) {
+                            setRoomDraft({
+                              ...roomDraft,
+                              bannedWords: [...roomDraft.bannedWords, newBannedWord.trim()],
+                            });
+                          }
+                          setNewBannedWord('');
+                        }}
+                        className="px-4 py-2 rounded-lg bg-white text-black text-xs font-bold cursor-pointer"
+                      >
+                        إضافة
+                      </button>
+                    </div>
+                    {roomDraft.bannedWords.length > 0 && (
+                      <div className="flex flex-wrap gap-2">
+                        {roomDraft.bannedWords.map((w) => (
+                          <span
+                            key={w}
+                            className="inline-flex items-center gap-1.5 bg-black px-2.5 py-1 rounded-md text-xs text-neutral-200 border border-neutral-700"
+                          >
+                            <span>{w}</span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setRoomDraft({
+                                  ...roomDraft,
+                                  bannedWords: roomDraft.bannedWords.filter((x) => x !== w),
+                                })
+                              }
+                              className="text-red-400 hover:text-red-300 cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                    <button
+                      type="button"
+                      onClick={handleClearRoom}
+                      className="px-4 py-2.5 rounded-xl bg-red-950 hover:bg-red-900 text-red-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <MessageSquareOff className="w-4 h-4" />
+                      <span>مسح جميع رسائل الروم</span>
+                    </button>
+
+                    <button
+                      type="submit"
+                      className="px-6 py-2.5 rounded-xl bg-white hover:bg-neutral-200 text-black font-bold text-sm cursor-pointer"
+                    >
+                      حفظ إعدادات الروم
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* TAB 4: MULTI-ROOM MANAGEMENT */}
+              {tab === 'rooms' && (
+                <div className="space-y-5">
+                  <form
+                    onSubmit={handleCreateRoom}
+                    className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-4 space-y-3"
+                  >
+                    <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
+                      <Plus className="w-4 h-4" />
+                      <span>إنشاء غرفة جديدة</span>
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <input
+                        type="text"
+                        value={newRoomName}
+                        onChange={(e) => setNewRoomName(e.target.value)}
+                        placeholder="اسم الغرفة"
+                        className="bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none"
+                      />
+                      <input
+                        type="text"
+                        value={newRoomTopic}
+                        onChange={(e) => setNewRoomTopic(e.target.value)}
+                        placeholder="وصف الغرفة"
+                        className="bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={!newRoomName.trim()}
+                      className="px-5 py-2 rounded-xl bg-white text-black font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      إنشاء الغرفة
+                    </button>
+                  </form>
+
+                  <div className="space-y-2.5">
+                    {rooms.map((r) => (
+                      <div
+                        key={r.id}
+                        className={`bg-[#1b1b1b] border rounded-xl p-3.5 flex items-center justify-between gap-3 ${
+                          r.id === activeRoom.id ? 'border-white' : 'border-neutral-800'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-white text-sm">{r.name}</span>
+                            {r.isLocked && <Lock className="w-3.5 h-3.5 text-amber-400" />}
+                            {r.id === activeRoom.id && (
+                              <span className="text-[11px] text-emerald-400 font-semibold">
+                                · الحالية
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-neutral-400 mt-0.5">{r.topic}</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {r.id !== activeRoom.id && (
+                            <button
+                              type="button"
+                              onClick={() => onSwitchRoom(r.id)}
+                              className="px-3 py-1.5 rounded-lg bg-white text-black text-xs font-bold cursor-pointer"
+                            >
+                              دخول
+                            </button>
+                          )}
+                          {r.id !== 'main-room' && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRoom(r.id)}
+                              className="p-2 rounded-lg bg-red-950/70 hover:bg-red-900 text-red-300 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 5: SMART BOTS CONFIGURATION */}
+              {tab === 'bots' && (
+                <form onSubmit={handleSaveBots} className="space-y-5">
+                  {/* Social Human-like Bot */}
+                  <div className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-4 space-y-4">
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div>
+                        <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                          <Bot className="w-4 h-4 text-purple-400" />
+                          <span>بوت الدردشة التفاعلي (شبيه بالبشر)</span>
+                        </h4>
+                        <p className="text-xs text-neutral-400 mt-1">
+                          يرحّب بالأعضاء ويتكلم معهم بشكل طبيعي وعفوي في الروم العام والخاص وكأنه عضو حقيقي.
+                        </p>
+                      </div>
+                      <label className="flex items-center gap-2 text-xs font-semibold text-white cursor-pointer bg-black px-3 py-2 rounded-lg border border-neutral-700">
+                        <input
+                          type="checkbox"
+                          checked={botsDraft.socialBotEnabled}
+                          onChange={(e) =>
+                            setBotsDraft({ ...botsDraft, socialBotEnabled: e.target.checked })
+                          }
+                          className="accent-purple-400 w-4 h-4"
+                        />
+                        <span>{botsDraft.socialBotEnabled ? 'مفعل' : 'متوقف'}</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-xs text-neutral-400 mb-1.5">
+                          اسم بوت التفاعل في الروم
+                        </label>
+                        <input
+                          type="text"
+                          value={botsDraft.socialBotName}
+                          onChange={(e) =>
+                            setBotsDraft({ ...botsDraft, socialBotName: e.target.value })
+                          }
+                          className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-neutral-400 mb-1.5">
+                          أسلوب التفاعل التلقائي
+                        </label>
+                        <select
+                          value={botsDraft.socialReplyMode}
+                          onChange={(e) =>
+                            setBotsDraft({
+                              ...botsDraft,
+                              socialReplyMode: e.target.value as 'smart' | 'always',
+                            })
+                          }
+                          className="w-full bg-black border border-neutral-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none"
+                        >
+                          <option value="smart">ذكي (يرد عند مناداته أو كل بضع ثوانٍ تلقائياً)</option>
+                          <option value="always">تفاعلي مستمر (يرد على أغلب الرسائل)</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Admin Moderation Bot */}
+                  <div className="bg-[#1b1b1b] border border-amber-900/40 rounded-xl p-4 space-y-4">
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div>
+                        <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                          <Shield className="w-4 h-4 text-amber-400" />
+                          <span>بوت الإدارة والحماية التلقائية</span>
+                        </h4>
+                        <p className="text-xs text-neutral-400 mt-1">
+                          يمتلك جميع صلاحيات الإشراف الكاملة (الطرد، الكتم، الحظر، حذف الرسائل، التثبيت، إدارة الغرف والرتب).
+                        </p>
+                      </div>
+                      <label className="flex items-center gap-2 text-xs font-semibold text-white cursor-pointer bg-black px-3 py-2 rounded-lg border border-neutral-700">
+                        <input
+                          type="checkbox"
+                          checked={botsDraft.adminBotEnabled}
+                          onChange={(e) =>
+                            setBotsDraft({ ...botsDraft, adminBotEnabled: e.target.checked })
+                          }
+                          className="accent-amber-400 w-4 h-4"
+                        />
+                        <span>{botsDraft.adminBotEnabled ? 'مفعل' : 'متوقف'}</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                      <div>
+                        <label className="block text-xs text-neutral-400 mb-1.5">
+                          اسم بوت الإدارة
+                        </label>
+                        <input
+                          type="text"
+                          value={botsDraft.adminBotName}
+                          onChange={(e) =>
+                            setBotsDraft({ ...botsDraft, adminBotName: e.target.value })
+                          }
+                          className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white"
+                        />
+                      </div>
+
+                      <label className="flex items-center justify-between bg-black/70 border border-neutral-800 px-3.5 py-2.5 rounded-xl cursor-pointer text-xs text-neutral-200">
+                        <span>طرد فوري ومباشر لأي لفظ خارج أو شتيمة</span>
+                        <input
+                          type="checkbox"
+                          checked={botsDraft.autoKickOnProfanity}
+                          onChange={(e) =>
+                            setBotsDraft({ ...botsDraft, autoKickOnProfanity: e.target.checked })
+                          }
+                          className="accent-red-500 w-4 h-4"
+                        />
+                      </label>
+                    </div>
+
+                    <div className="bg-black/50 border border-neutral-800 rounded-xl p-3 text-xs text-neutral-300 space-y-1.5">
+                      <p className="font-bold text-amber-300">صلاحيات بوت الإدارة الممنوحة:</p>
+                      <p className="text-neutral-400">
+                        • الطرد المباشر عند أي لفظ خارج + حذف الرسالة المسيئة تلقائياً من الروم والخاص والتعليقات.
+                      </p>
+                      <p className="text-neutral-400">
+                        • تنفيذ أوامرك الإدارية مباشرة في الشات مثل: «يا حورس اطرد فلان» أو «اكتم فلان» أو «احظر فلان» أو «اقفل الروم» أو «امسح الشات».
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingBots}
+                      className="px-6 py-2.5 rounded-xl bg-white hover:bg-neutral-200 text-black font-bold text-sm cursor-pointer disabled:opacity-50"
+                    >
+                      {savingBots ? 'جاري الحفظ...' : 'حفظ إعدادات البوتات'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* TAB 6: LOGS & SECURITY */}
+              {tab === 'logs' && (
+                <div className="space-y-5">
+                  {adminToken && (
+                    <form
+                      onSubmit={handleChangeAdminPasscode}
+                      className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-4 space-y-3"
+                    >
+                      <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
+                        <Unlock className="w-4 h-4 text-amber-400" />
+                        <span>تغيير كلمة مرور الإدارة</span>
+                      </h4>
+                      <div className="flex gap-2">
+                        <input
+                          type="password"
+                          value={newAdminPasscode}
+                          onChange={(e) => setNewAdminPasscode(e.target.value)}
+                          placeholder="كلمة المرور الجديدة (4 أحرف أو أكثر)"
+                          className="flex-1 bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={newAdminPasscode.trim().length < 4}
+                          className="px-4 py-2 rounded-xl bg-white text-black font-bold text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          تحديث
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  <div className="space-y-2">
+                    <h4 className="text-sm font-bold text-white">سجل إجراءات الإدارة</h4>
+                    {adminLogs.length === 0 ? (
+                      <p className="text-xs text-neutral-500 py-4 text-center">
+                        لا توجد إجراءات مسجلة حتى الآن
+                      </p>
+                    ) : (
+                      adminLogs.map((log) => (
+                        <div
+                          key={log.id}
+                          className="bg-[#181818] border border-neutral-800 rounded-lg px-3.5 py-2.5 text-xs flex items-center justify-between gap-2"
+                        >
+                          <div>
+                            <span className="font-bold text-amber-300">{log.action}</span>
+                            <span className="text-neutral-500 mx-1.5">·</span>
+                            <span className="text-white">{log.actorName}</span>
+                            {log.targetName && (
+                              <>
+                                <span className="text-neutral-500 mx-1.5">←</span>
+                                <span className="text-sky-300">{log.targetName}</span>
+                              </>
+                            )}
+                            <p className="text-neutral-400 mt-0.5">{log.details}</p>
+                          </div>
+                          <span className="text-neutral-500 tabular-nums shrink-0">
+                            {new Date(log.createdAt).toLocaleTimeString('ar-EG', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "غرفة الدردشة - Arabic Chat Room",
+  "description": "غرفة دردشة عربية متكاملة بالوقت الفعلي مع الملف الشخصي والصور والفيديو ولوحة الإدارة والرتب",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
