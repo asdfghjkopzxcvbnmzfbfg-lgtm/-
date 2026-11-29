@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Plus, X, Camera } from 'lucide-react';
+import { Camera, Plus, Sparkles, X } from 'lucide-react';
 import {
   COMMENT_SETTING_LABELS,
   NOTIFICATION_LABELS,
@@ -7,12 +7,16 @@ import {
   type CommentSetting,
   type NotificationSetting,
   type PrivateChatSetting,
+  type RankConfig,
   type UserProfile,
 } from '../types';
 import { uploadMediaFile } from '../utils/media';
+import { NameThemeCustomizerModal } from './NameThemeCustomizerModal';
+import { StyledMemberName } from './StyledMemberName';
 
 interface ProfileSetupScreenProps {
   profile: UserProfile;
+  ranks?: RankConfig[];
   onChange: (patch: Partial<UserProfile>) => void;
   onSaveAndEnterChat: () => void;
   onOpenProfileView: () => void;
@@ -32,6 +36,7 @@ type ActiveModal =
 
 export const ProfileSetupScreen: React.FC<ProfileSetupScreenProps> = ({
   profile,
+  ranks = [],
   onChange,
   onSaveAndEnterChat,
   onOpenProfileView,
@@ -40,6 +45,7 @@ export const ProfileSetupScreen: React.FC<ProfileSetupScreenProps> = ({
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [showThemeStudio, setShowThemeStudio] = useState(false);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -142,6 +148,33 @@ export const ProfileSetupScreen: React.FC<ProfileSetupScreenProps> = ({
             maxLength={100}
             className="w-full bg-transparent text-white placeholder:text-[#9a9a9a] text-right text-lg focus:outline-none py-1"
           />
+        </div>
+
+        {/* Name Themes, Font Shape, Frame & Text Color Studio */}
+        <div className="pt-4">
+          <button
+            type="button"
+            onClick={() => setShowThemeStudio(true)}
+            className="w-full rounded-2xl bg-gradient-to-l from-amber-500/15 via-black to-amber-500/10 border border-amber-400/40 hover:border-amber-300 px-4 py-3 flex items-center justify-between gap-3 text-right cursor-pointer transition-all shadow-md"
+          >
+            <div className="flex flex-col items-start min-w-0 gap-1">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-300">
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>سمات الاسم وشكل الخط ولون النص</span>
+              </div>
+              <div className="text-base truncate max-w-full">
+                <StyledMemberName
+                  name={profile.name.trim() || 'معاينة اسمك المميز'}
+                  nameThemeId={profile.nameThemeId}
+                  nameFontId={profile.nameFontId}
+                  nameFrameId={profile.nameFrameId}
+                />
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-full bg-amber-400 text-black text-xs font-bold shrink-0">
+              تخصيص
+            </span>
+          </button>
         </div>
 
         {/* Optional: Birth Date: تاريخ الميلاد */}
@@ -458,6 +491,13 @@ export const ProfileSetupScreen: React.FC<ProfileSetupScreenProps> = ({
           </div>
         </div>
       )}
+      <NameThemeCustomizerModal
+        isOpen={showThemeStudio}
+        onClose={() => setShowThemeStudio(false)}
+        profile={profile}
+        ranks={ranks}
+        onChange={onChange}
+      />
     </div>
   );
 };

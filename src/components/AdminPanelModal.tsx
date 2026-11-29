@@ -3,7 +3,11 @@ import {
   Ban,
   Bot,
   Check,
+  Coins,
   Crown,
+  Download,
+  FileArchive,
+  Gift,
   KeyRound,
   Lock,
   MessageSquareOff,
@@ -13,6 +17,7 @@ import {
   Settings,
   Shield,
   Trash2,
+  Trophy,
   Unlock,
   User,
   UserCheck,
@@ -21,8 +26,10 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { CONTEST_QUESTION_BANK, INITIAL_USER_COINS } from '../constants/rewardsCatalog';
 import {
   BUBBLE_COLOR_PRESETS,
+  type ActiveContest,
   type AdminLogEntry,
   type BotSettings,
   type ChatRoom,
@@ -47,18 +54,21 @@ interface AdminPanelModalProps {
   ranks: RankConfig[];
   rooms: ChatRoom[];
   activeRoom: ChatRoom;
+  activeContest?: ActiveContest | null;
   adminLogs: AdminLogEntry[];
   botSettings: BotSettings;
   onBotsUpdated: (next: BotSettings, botUsers?: UserProfile[]) => void;
-  initialTab?: 'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'logs';
+  initialTab?: 'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'contests' | 'logs';
   initialTargetUserId?: string | null;
   onRefreshState: (data: {
     rooms?: ChatRoom[];
     ranks?: RankConfig[];
     user?: UserProfile;
     clearRoomId?: string;
+    activeContest?: ActiveContest | null;
   }) => void;
   onSwitchRoom: (roomId: string) => void;
+  onOpenRewardsModal?: (tab?: 'wheel' | 'contests' | 'store') => void;
 }
 
 export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
@@ -71,6 +81,7 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   ranks,
   rooms,
   activeRoom,
+  activeContest = null,
   adminLogs,
   botSettings,
   onBotsUpdated,
@@ -78,24 +89,30 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
   initialTargetUserId = null,
   onRefreshState,
   onSwitchRoom,
+  onOpenRewardsModal,
 }) => {
   const [passcodeInput, setPasscodeInput] = useState('');
   const [loginError, setLoginError] = useState('');
   const [loggingIn, setLoggingIn] = useState(false);
 
-  const [tab, setTab] = useState<'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'logs'>(initialTab);
+  const [tab, setTab] = useState<'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'contests' | 'logs'>(initialTab);
   const [userSearch, setUserSearch] = useState('');
   const [statusNotice, setStatusNotice] = useState('');
   const [actionError, setActionError] = useState('');
 
-  // Room & Bots form state
+  // Room, Contests & Bots form state
   const [roomDraft, setRoomDraft] = useState<ChatRoom>(activeRoom);
   const [botsDraft, setBotsDraft] = useState<BotSettings>(botSettings);
   const [savingBots, setSavingBots] = useState(false);
+  const [downloadingType, setDownloadingType] = useState<'zip' | 'backup' | null>(null);
   const [newBannedWord, setNewBannedWord] = useState('');
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomTopic, setNewRoomTopic] = useState('');
   const [newAdminPasscode, setNewAdminPasscode] = useState('');
+  const [contestQuestion, setContestQuestion] = useState('');
+  const [contestAnswer, setContestAnswer] = useState('');
+  const [contestPrize, setContestPrize] = useState(120);
+  const [rafflePrize, setRafflePrize] = useState(150);
 
   // Keep roomDraft updated when activeRoom changes
   React.useEffect(() => {
@@ -261,6 +278,66 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
+  const handleAdjustCoins = async (user: UserProfile, delta: number) => {
+    try {
+      const data = await postAdmin('/api/admin/coins', {
+        targetUserId: user.id,
+        delta,
+      });
+      if (data.user) onRefreshState({ user: data.user as UserProfile });
+      showNotice(
+        delta > 0
+          ? `تم منح ${delta} كوينز لـ ${user.name}`
+          : `تم خصم ${Math.abs(delta)} كوينز من ${user.name}`
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر تعديل الكوينز');
+    }
+  };
+
+  const handleStartContest = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!contestQuestion.trim() || !contestAnswer.trim()) return;
+    try {
+      const data = await postAdmin('/api/admin/contest/start', {
+        roomId: activeRoom.id,
+        question: contestQuestion.trim(),
+        answer: contestAnswer.trim(),
+        prizeCoins: contestPrize,
+      });
+      if (data.contest) {
+        onRefreshState({ activeContest: data.contest as ActiveContest });
+      }
+      setContestQuestion('');
+      setContestAnswer('');
+      showNotice('تم إطلاق المسابقة في الروم بنجاح!');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر إطلاق المسابقة');
+    }
+  };
+
+  const handleRunRaffle = async () => {
+    try {
+      const data = await postAdmin('/api/admin/contest/raffle', {
+        roomId: activeRoom.id,
+        prizeCoins: rafflePrize,
+      });
+      showNotice(`🎁 فاز ${String(data.winnerName || '')} بالسحب العشوائي (+${rafflePrize} كوينز)`);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر إجراء السحب العشوائي');
+    }
+  };
+
+  const handleStopContest = async () => {
+    try {
+      await postAdmin('/api/admin/contest/stop', { roomId: activeRoom.id });
+      onRefreshState({ activeContest: null });
+      showNotice('تم إنهاء المسابقة الحالية');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر إنهاء المسابقة');
+    }
+  };
+
   const handleUpdateRank = async (updatedRank: RankConfig) => {
     try {
       const data = await postAdmin('/api/admin/update-rank', { rank: updatedRank });
@@ -357,6 +434,56 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
     }
   };
 
+  const handleAskQuizBotNow = async () => {
+    try {
+      const data = await postAdmin('/api/admin/quiz-bot/ask', { roomId: activeRoom.id });
+      if (data.contest) {
+        onRefreshState({ activeContest: data.contest as ActiveContest });
+      }
+      showNotice('تم إرسال سؤال فوري من بوت الأسئلة إلى الروم!');
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر إرسال السؤال من البوت');
+    }
+  };
+
+  const handleDownloadExport = async (kind: 'zip' | 'backup') => {
+    setActionError('');
+    setDownloadingType(kind);
+    try {
+      const endpoint =
+        kind === 'zip' ? '/api/admin/download-project' : '/api/admin/download-backup';
+      const filename =
+        kind === 'zip' ? 'pharaoh-queens-chat-full.zip' : 'pharaoh-queens-chat-backup.json';
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ actorUserId: currentUser.id }),
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'تعذر تنزيل الملف');
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showNotice(
+        kind === 'zip'
+          ? 'تم بدء تنزيل ملف الشات الكامل (pharaoh-queens-chat-full.zip)'
+          : 'تم بدء تنزيل النسخة الاحتياطية للبيانات (.json)'
+      );
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'تعذر تنزيل الملف');
+    } finally {
+      setDownloadingType(null);
+    }
+  };
+
   const filteredUsers = users.filter((u) => {
     const q = userSearch.trim().toLowerCase();
     if (!q) return true;
@@ -385,13 +512,28 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
             <Shield className="w-5 h-5 text-amber-400" />
             <h2 className="text-lg font-bold text-white">لوحة الإدارة والتحكم الكامل</h2>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            {isUnlocked && (
+              <button
+                type="button"
+                onClick={() => handleDownloadExport('zip')}
+                disabled={downloadingType !== null}
+                className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Download className="w-4 h-4" />
+                <span className="hidden sm:inline">
+                  {downloadingType === 'zip' ? 'جاري التجهيز...' : 'تنزيل الشات كامل'}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full hover:bg-neutral-800 text-neutral-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Passcode Gate if not unlocked */}
@@ -492,6 +634,18 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setTab('contests')}
+                className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
+                  tab === 'contests'
+                    ? 'bg-amber-400 text-black'
+                    : 'text-amber-300 hover:bg-neutral-800'
+                }`}
+              >
+                <Trophy className="w-4 h-4" />
+                <span>المسابقات والحظ</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setTab('logs')}
                 className={`px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer ${
                   tab === 'logs'
@@ -499,8 +653,8 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     : 'text-neutral-300 hover:bg-neutral-800'
                 }`}
               >
-                <KeyRound className="w-4 h-4" />
-                <span>السجل والأمان</span>
+                <Download className="w-4 h-4" />
+                <span>التنزيل والسجل</span>
               </button>
             </div>
 
@@ -696,6 +850,34 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                                   className="text-[11px] text-neutral-400 hover:text-white px-1.5 cursor-pointer"
                                 >
                                   افتراضي
+                                </button>
+                              </div>
+
+                              <div className="flex items-center gap-1.5 flex-wrap pt-1 border-t border-neutral-800/80 w-full">
+                                <Coins className="w-3.5 h-3.5 text-amber-300" />
+                                <span className="text-xs text-amber-200 font-bold tabular-nums ml-1">
+                                  رصيد الكوينز: {u.coins ?? INITIAL_USER_COINS}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdjustCoins(u, 100)}
+                                  className="px-2 py-0.5 rounded bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-[11px] font-bold cursor-pointer"
+                                >
+                                  +100 🪙
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdjustCoins(u, 500)}
+                                  className="px-2 py-0.5 rounded bg-amber-400/25 hover:bg-amber-400/40 border border-amber-400/50 text-amber-100 text-[11px] font-bold cursor-pointer"
+                                >
+                                  +500 🪙
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleAdjustCoins(u, -100)}
+                                  className="px-2 py-0.5 rounded bg-neutral-800 hover:bg-neutral-700 text-neutral-300 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  -100
                                 </button>
                               </div>
                             </div>
@@ -1290,6 +1472,101 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                     </div>
                   </div>
 
+                  {/* Dedicated Question & Quiz Bot */}
+                  <div className="bg-[#1b1b1b] border border-emerald-900/50 rounded-xl p-4 space-y-4">
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div>
+                        <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                          <Trophy className="w-4 h-4 text-emerald-400" />
+                          <span>بوت الأسئلة والمسابقات التلقائي (❓)</span>
+                        </h4>
+                        <p className="text-xs text-neutral-400 mt-1">
+                          مخصص لطرح الأسئلة في الروم تلقائياً؛ وكل من يجيب إجابة صحيحة ينزل اسمه في قائمة المسابقات ويرتفع تقييمه (+1 ⭐) ويربح كوينزات.
+                        </p>
+                      </div>
+                      <label className="flex items-center gap-2 text-xs font-semibold text-white cursor-pointer bg-black px-3 py-2 rounded-lg border border-neutral-700">
+                        <input
+                          type="checkbox"
+                          checked={botsDraft.quizBotEnabled}
+                          onChange={(e) =>
+                            setBotsDraft({ ...botsDraft, quizBotEnabled: e.target.checked })
+                          }
+                          className="accent-emerald-400 w-4 h-4"
+                        />
+                        <span>{botsDraft.quizBotEnabled ? 'مفعل' : 'متوقف'}</span>
+                      </label>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                      <div>
+                        <label className="block text-xs text-neutral-400 mb-1.5">
+                          اسم بوت الأسئلة
+                        </label>
+                        <input
+                          type="text"
+                          value={botsDraft.quizBotName}
+                          onChange={(e) =>
+                            setBotsDraft({ ...botsDraft, quizBotName: e.target.value })
+                          }
+                          className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-white"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-xs text-neutral-400 mb-1.5">
+                          الفاصل بين الأسئلة
+                        </label>
+                        <select
+                          value={botsDraft.quizIntervalSeconds}
+                          onChange={(e) =>
+                            setBotsDraft({
+                              ...botsDraft,
+                              quizIntervalSeconds: Number(e.target.value) || 90,
+                            })
+                          }
+                          className="w-full bg-black border border-neutral-800 rounded-xl px-3 py-2.5 text-sm text-white focus:outline-none"
+                        >
+                          <option value={45}>كل 45 ثانية</option>
+                          <option value={60}>كل دقيقة</option>
+                          <option value={90}>كل 90 ثانية</option>
+                          <option value={120}>كل دقيقتين</option>
+                          <option value={180}>كل 3 دقائق</option>
+                          <option value={300}>كل 5 دقائق</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs text-neutral-400 mb-1.5">
+                          جائزة الإجابة (🪙)
+                        </label>
+                        <input
+                          type="number"
+                          min={10}
+                          max={5000}
+                          value={botsDraft.quizPrizeCoins}
+                          onChange={(e) =>
+                            setBotsDraft({
+                              ...botsDraft,
+                              quizPrizeCoins: Number(e.target.value) || 100,
+                            })
+                          }
+                          className="w-full bg-black border border-neutral-800 rounded-xl px-3.5 py-2.5 text-sm text-white tabular-nums focus:outline-none focus:border-white"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[11px] text-neutral-400">
+                        يمكن للأعضاء أيضاً كتابة «سؤال» في الروم ليرسل لهم البوت سؤالاً فورياً.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleAskQuizBotNow}
+                        className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs cursor-pointer"
+                      >
+                        طرح سؤال فوري الآن ❓
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="flex justify-end">
                     <button
                       type="submit"
@@ -1302,9 +1579,47 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                 </form>
               )}
 
-              {/* TAB 6: LOGS & SECURITY */}
+              {/* TAB 6: DOWNLOADS, LOGS & SECURITY */}
               {tab === 'logs' && (
                 <div className="space-y-5">
+                  <div className="bg-[#1b1b1b] border border-emerald-900/50 rounded-xl p-4 space-y-3">
+                    <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                      <FileArchive className="w-4 h-4 text-emerald-400" />
+                      <span>تنزيل ملف الشات الكامل على جهازك</span>
+                    </h4>
+                    <p className="text-xs text-neutral-400">
+                      نزّل الحزمة الكاملة لتطبيق الدردشة (الواجهة + الخادم + البوتات + الأيقونات + دليل التشغيل) بصيغة ZIP لتشغيله أو رفعه على أي استضافة، أو نزّل نسخة احتياطية من الغرف والرسائل.
+                    </p>
+                    <div className="flex flex-wrap gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadExport('zip')}
+                        disabled={downloadingType !== null}
+                        className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>
+                          {downloadingType === 'zip'
+                            ? 'جاري تجهيز الحزمة...'
+                            : 'تنزيل ملف الشات الكامل (.zip)'}
+                        </span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadExport('backup')}
+                        disabled={downloadingType !== null}
+                        className="px-4 py-2.5 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-white font-semibold text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>
+                          {downloadingType === 'backup'
+                            ? 'جاري التحميل...'
+                            : 'تنزيل نسخة احتياطية للرسائل والأعضاء (.json)'}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
                   {adminToken && (
                     <form
                       onSubmit={handleChangeAdminPasscode}
@@ -1366,6 +1681,174 @@ export const AdminPanelModal: React.FC<AdminPanelModalProps> = ({
                         </div>
                       ))
                     )}
+                  </div>
+                </div>
+              )}
+
+              {/* TAB: CONTESTS, LUCK RAFFLE & COINS */}
+              {tab === 'contests' && (
+                <div className="space-y-4">
+                  {onOpenRewardsModal && (
+                    <div className="bg-gradient-to-l from-amber-500/20 via-[#1b1b1b] to-[#1b1b1b] border border-amber-400/40 rounded-xl p-3.5 flex items-center justify-between gap-3 flex-wrap">
+                      <div>
+                        <div className="text-xs font-extrabold text-amber-300">
+                          مركز الجوائز وعجلة الحظ والمتجر
+                        </div>
+                        <div className="text-[11px] text-neutral-400">
+                          افتح عجلة الحظ، الترتيب العام، أو متجر شراء الألوان والأسماء مباشرة
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenRewardsModal('wheel');
+                        }}
+                        className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-extrabold text-xs cursor-pointer"
+                      >
+                        فتح مركز الجوائز 🎡
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Active Contest Status */}
+                  {activeContest && (
+                    <div className="bg-amber-500/15 border border-amber-400/45 rounded-xl p-4 flex items-center justify-between gap-3 flex-wrap">
+                      <div className="space-y-1">
+                        <div className="text-xs font-extrabold text-amber-300">
+                          مسابقة نشطة حالياً في ({activeRoom.name})
+                        </div>
+                        <div className="text-sm font-bold text-white">{activeContest.question}</div>
+                        <div className="text-xs text-neutral-300">
+                          الجائزة: {activeContest.prizeCoins} كوينز 🪙
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleStopContest}
+                        className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                      >
+                        إنهاء المسابقة
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Instant Random Raffle */}
+                  <div className="bg-[#1b1b1b] border border-amber-400/30 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center gap-2">
+                      <Gift className="w-5 h-5 text-amber-300" />
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          سحب حظ عشوائي فوري في ({activeRoom.name})
+                        </h4>
+                        <p className="text-xs text-neutral-400">
+                          يختار عضواً متصلاً بالقرعة العشوائية ويمنحه الجائزة أمام الجميع
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label className="text-xs text-neutral-300">قيمة الجائزة:</label>
+                      <input
+                        type="number"
+                        min={10}
+                        max={10000}
+                        value={rafflePrize}
+                        onChange={(e) => setRafflePrize(Number(e.target.value) || 100)}
+                        className="w-28 bg-black border border-neutral-700 rounded-lg px-3 py-1.5 text-sm text-white tabular-nums"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleRunRaffle}
+                        className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-extrabold text-xs cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Gift className="w-4 h-4" />
+                        <span>تنفيذ السحب الآن</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Start Trivia Contest Form */}
+                  <form
+                    onSubmit={handleStartContest}
+                    className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-4 space-y-3"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Trophy className="w-5 h-5 text-amber-300" />
+                      <div>
+                        <h4 className="text-sm font-bold text-white">
+                          إطلاق مسابقة سؤال وجائزة في ({activeRoom.name})
+                        </h4>
+                        <p className="text-xs text-neutral-400">
+                          أول عضو يكتب الإجابة الصحيحة في الشات أو نافذة المسابقات يفوز بالكوينز تلقائياً
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      <input
+                        type="text"
+                        value={contestQuestion}
+                        onChange={(e) => setContestQuestion(e.target.value)}
+                        placeholder="اكتب سؤال المسابقة..."
+                        className="w-full bg-black border border-neutral-700 focus:border-amber-400 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none"
+                      />
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        <input
+                          type="text"
+                          value={contestAnswer}
+                          onChange={(e) => setContestAnswer(e.target.value)}
+                          placeholder="الإجابة الصحيحة المعتمدة"
+                          className="bg-black border border-neutral-700 focus:border-amber-400 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none"
+                        />
+                        <div className="flex items-center gap-2">
+                          <label className="text-xs text-neutral-300 shrink-0">الجائزة 🪙:</label>
+                          <input
+                            type="number"
+                            min={10}
+                            max={10000}
+                            value={contestPrize}
+                            onChange={(e) => setContestPrize(Number(e.target.value) || 100)}
+                            className="flex-1 bg-black border border-neutral-700 rounded-xl px-3 py-2 text-sm text-white tabular-nums"
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={!contestQuestion.trim() || !contestAnswer.trim()}
+                      className="px-5 py-2.5 rounded-xl bg-white hover:bg-neutral-200 text-black font-extrabold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      إطلاق المسابقة الآن
+                    </button>
+                  </form>
+
+                  {/* Quick Question Bank */}
+                  <div className="bg-[#1b1b1b] border border-neutral-800 rounded-xl p-4 space-y-2.5">
+                    <h4 className="text-xs font-bold text-amber-300">
+                      بنك الأسئلة الجاهزة (اضغط للتعبئة السريعة):
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {CONTEST_QUESTION_BANK.map((qItem, idx) => (
+                        <button
+                          key={idx}
+                          type="button"
+                          onClick={() => {
+                            setContestQuestion(qItem.question);
+                            setContestAnswer(qItem.answer);
+                            setContestPrize(qItem.prizeCoins);
+                          }}
+                          className="p-2.5 rounded-xl bg-black/75 hover:bg-amber-500/15 border border-white/10 hover:border-amber-400/45 text-right transition-colors cursor-pointer space-y-1"
+                        >
+                          <div className="text-xs font-bold text-white">{qItem.question}</div>
+                          <div className="flex items-center justify-between text-[11px] text-neutral-400">
+                            <span>الإجابة: {qItem.answer}</span>
+                            <span className="text-amber-300 font-bold">{qItem.prizeCoins} 🪙</span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </div>
               )}

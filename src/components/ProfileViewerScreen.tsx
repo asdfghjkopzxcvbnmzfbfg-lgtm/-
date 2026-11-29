@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { type RankConfig, type UserProfile } from '../types';
 import { uploadMediaFile } from '../utils/media';
+import { StyledMemberName } from './StyledMemberName';
 
 interface ProfileViewerScreenProps {
   viewedUser: UserProfile;
@@ -184,7 +185,12 @@ export const ProfileViewerScreen: React.FC<ProfileViewerScreenProps> = ({
           </button>
 
           <h1 className="text-xl sm:text-2xl font-bold text-white">
-            {viewedUser.name || 'مستخدم'}
+            <StyledMemberName
+              name={viewedUser.name || 'مستخدم'}
+              nameThemeId={viewedUser.nameThemeId}
+              nameFontId={viewedUser.nameFontId}
+              nameFrameId={viewedUser.nameFrameId}
+            />
           </h1>
 
           <div className="flex flex-wrap items-center justify-center gap-2 mt-1 text-sm">

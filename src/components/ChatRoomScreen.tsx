@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ArrowRight,
+  Ban,
   Lock,
+  Menu,
   MessageCircle,
   Mic,
   Palette,
@@ -9,8 +11,10 @@ import {
   Reply,
   Settings,
   Shield,
+  Sparkles,
   Square,
   Trash2,
+  Trophy,
   User,
   Users,
   Volume2,
@@ -18,8 +22,10 @@ import {
   X,
 } from 'lucide-react';
 import { CUSTOM_ICONS } from '../constants/icons';
+import { INITIAL_USER_COINS } from '../constants/rewardsCatalog';
 import {
   BUBBLE_COLOR_PRESETS,
+  type ActiveContest,
   type ChatMessage,
   type ChatRoom,
   type PrivateMessage,
@@ -28,11 +34,19 @@ import {
 } from '../types';
 import { uploadMediaFile } from '../utils/media';
 import { extractYouTubeVideos } from '../utils/youtube';
-import { ColorfulWords, getColorfulBubbleStyle } from './ColorfulBubbleText';
+import {
+  ColorfulWords,
+  getBubblePalette,
+  getColorfulBubbleStyle,
+  isPresetBubbleColor,
+} from './ColorfulBubbleText';
 import { HTML5_ANIMATED_EMOTIONS, Html5AnimatedEmoji } from './Html5AnimatedEmoji';
+import { NameThemeCustomizerModal } from './NameThemeCustomizerModal';
+import { PrivateChatView } from './PrivateChatView';
 import { ProfileSetupScreen } from './ProfileSetupScreen';
 import { ProfileViewerScreen } from './ProfileViewerScreen';
 import { RoomBackgroundLayer } from './RoomBackgroundLayer';
+import { StyledMemberName } from './StyledMemberName';
 
 interface ChatRoomScreenProps {
   currentUser: UserProfile;
@@ -74,7 +88,13 @@ interface ChatRoomScreenProps {
   onAddComment: (targetUserId: string, text: string) => void;
   onDeleteComment: (targetUserId: string, commentId: string) => void;
   onUnsubscribe: () => void;
-  onOpenAdminPanel: (tab?: 'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'logs', targetUserId?: string) => void;
+  onOpenAdminPanel: (
+    tab?: 'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'contests' | 'logs',
+    targetUserId?: string
+  ) => void;
+  activeContest?: ActiveContest | null;
+  onOpenRewardsModal: (tab?: 'wheel' | 'contests' | 'store') => void;
+  onBuyItem: (itemKey: string) => void;
   roomPasswordPrompt: { roomId: string; error?: string } | null;
   onDismissRoomPasswordPrompt: () => void;
   toastMessage: string;
@@ -123,6 +143,9 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
   onDeleteComment,
   onUnsubscribe,
   onOpenAdminPanel,
+  activeContest = null,
+  onOpenRewardsModal,
+  onBuyItem,
   roomPasswordPrompt,
   onDismissRoomPasswordPrompt,
   toastMessage,
@@ -138,6 +161,7 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
 
   const [text, setText] = useState('');
   const [showEmojiMenu, setShowEmojiMenu] = useState(false);
+  const [showThemeStudio, setShowThemeStudio] = useState(false);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [showDrawer, setShowDrawer] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'members' | 'rooms'>('members');
@@ -158,6 +182,7 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
   const photoInputRef = useRef<HTMLInputElement>(null);
   const videoInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const textInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -179,21 +204,9 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
     return rb - ra;
   });
 
-  const availablePrivateMembers = users.filter(
-    (u) => u.id !== currentUser.id && !u.isBanned && u.privateChatSetting === 'allow'
-  );
-
   const unreadPrivateCount = privateMessages.filter(
     (pm) => pm.toId === currentUser.id && !pm.read
   ).length;
-
-  const activePrivateMsgs = privateTargetUser
-    ? privateMessages.filter(
-        (pm) =>
-          (pm.fromId === currentUser.id && pm.toId === privateTargetUser.id) ||
-          (pm.fromId === privateTargetUser.id && pm.toId === currentUser.id)
-      )
-    : [];
 
   const openPrivateInsideRoom = (target: UserProfile | null) => {
     onSelectPrivateTarget(target);
@@ -205,6 +218,21 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
   const openProfileInsideRoom = (user: UserProfile, mode: 'view' | 'edit' = 'view') => {
     setInRoomProfile({ mode, userId: user.id });
     setShowProfileMenu(false);
+  };
+
+  const handleCopyNameToInput = (senderName: string) => {
+    const cleanName = senderName.trim();
+    if (!cleanName) return;
+    const formatted = `⟪ ${cleanName} ⟫`;
+    setText((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) return `${formatted} `;
+      if (trimmed.includes(formatted)) return prev;
+      return `${formatted} ${prev.trimStart()}`;
+    });
+    setReplyTo(null);
+    setActiveMsgActionsId(null);
+    setTimeout(() => textInputRef.current?.focus(), 30);
   };
 
   const handleSendText = (e: React.FormEvent) => {
@@ -321,13 +349,24 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
     : null;
 
   return (
-    <div className="h-[100dvh] w-full flex flex-col overflow-hidden relative select-none sm:select-text">
-      {/* Room Background Artwork locked to full non-keyboard height so typing never shrinks it */}
-      <RoomBackgroundLayer backgroundColor={activeRoom.backgroundColor || '#000000'} />
+    <div
+      className={`h-[100dvh] w-full flex flex-col overflow-hidden relative select-none sm:select-text ${
+        roomChannel === 'private' ? 'bg-[#0b0c10]' : ''
+      }`}
+    >
+      {/* Room Background Artwork appears ONLY in Public Room so Private Chat is 100% separate */}
+      {roomChannel === 'public' && (
+        <RoomBackgroundLayer backgroundColor={activeRoom.backgroundColor || '#000000'} />
+      )}
 
-      {/* Top Bar: Left = Profile + Private Chat + Red Speaker below; Right = Unified neat pill dock (Members + Room + Admin) */}
-      <header dir="ltr" className="px-3 pt-2.5 pb-2 flex items-start justify-between gap-2 shrink-0 z-30 relative">
-        {/* Top-Left Exact Spot: الملف الشخصي + الدردشة الخاصة + Red Speaker below الملف الشخصي */}
+      {/* Top Bar: Dedicated Private Room Top Bar when in Private Chat; Public Room Top Bar otherwise */}
+      <header
+        dir="ltr"
+        className={`px-3 pt-2.5 pb-2 flex items-start justify-between gap-2 shrink-0 z-30 relative ${
+          roomChannel === 'private' ? 'bg-[#0b0c10]' : ''
+        }`}
+      >
+        {/* Top-Left Exact Spot: الملف الشخصي + (الروم العام / الدردشة الخاصة) + Red Speaker below الملف الشخصي */}
         <div className="flex flex-col items-start gap-1.5 relative shrink-0">
           <div className="flex items-center gap-2.5">
             {/* 1. الملف الشخصي */}
@@ -346,35 +385,44 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
               />
             </button>
 
-            {/* 2. الدردشة الخاصة */}
-            {activeRoom.allowPrivateChat && (
+            {/* 2. Switch between Public Room & Private Chat */}
+            {roomChannel === 'private' ? (
               <button
                 type="button"
                 onClick={() => {
-                  if (roomChannel === 'private') {
-                    setRoomChannel('public');
-                  } else {
-                    openPrivateInsideRoom(privateTargetUser);
-                  }
+                  setRoomChannel('public');
+                  setReplyTo(null);
+                  setShowEmojiMenu(false);
                 }}
-                aria-label="الدردشة الخاصة"
-                title="الدردشة الخاصة"
-                className={`relative w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)] ${
-                  roomChannel === 'private' ? 'ring-2 ring-amber-400' : ''
-                }`}
+                aria-label="العودة للروم العام"
+                title="الروم العام"
+                className="h-11 px-3 rounded-full bg-amber-400 hover:bg-amber-300 text-black font-bold text-xs flex items-center gap-1.5 shadow-lg cursor-pointer hover:scale-105 active:scale-95 transition-transform"
               >
-                <img
-                  src={CUSTOM_ICONS.privateChat}
-                  alt="الدردشة الخاصة"
-                  referrerPolicy="no-referrer"
-                  className="w-full h-full object-contain rounded-full"
-                />
-                {currentUser.notificationSetting !== 'none' && unreadPrivateCount > 0 && (
-                  <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow">
-                    {unreadPrivateCount}
-                  </span>
-                )}
+                <Users className="w-4 h-4" />
+                <span>الروم العام</span>
               </button>
+            ) : (
+              activeRoom.allowPrivateChat && (
+                <button
+                  type="button"
+                  onClick={() => openPrivateInsideRoom(null)}
+                  aria-label="الدردشة الخاصة"
+                  title="الدردشة الخاصة"
+                  className="relative w-12 h-12 sm:w-[52px] sm:h-[52px] rounded-full flex items-center justify-center hover:scale-105 active:scale-95 transition-transform cursor-pointer drop-shadow-[0_2px_10px_rgba(0,0,0,0.9)]"
+                >
+                  <img
+                    src={CUSTOM_ICONS.privateChat}
+                    alt="الدردشة الخاصة"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-contain rounded-full"
+                  />
+                  {currentUser.notificationSetting !== 'none' && unreadPrivateCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow">
+                      {unreadPrivateCount}
+                    </span>
+                  )}
+                </button>
+              )
             )}
           </div>
 
@@ -413,7 +461,14 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
                   )}
                 </div>
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-white truncate">{currentUser.name}</div>
+                  <div className="text-xs font-bold text-white truncate">
+                    <StyledMemberName
+                      name={currentUser.name}
+                      nameThemeId={currentUser.nameThemeId}
+                      nameFontId={currentUser.nameFontId}
+                      nameFrameId={currentUser.nameFrameId}
+                    />
+                  </div>
                   <div className="text-[11px] font-semibold" style={{ color: currentRank.badgeColor }}>
                     {currentRank.name}
                   </div>
@@ -435,12 +490,31 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
                 <Settings className="w-4 h-4" />
                 <span>تعديل الملف الشخصي</span>
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowProfileMenu(false);
+                  onOpenRewardsModal('wheel');
+                }}
+                className="w-full px-3.5 py-2.5 text-right text-xs font-semibold text-amber-300 hover:bg-neutral-800 flex items-center justify-between gap-2 cursor-pointer"
+              >
+                <span className="flex items-center gap-2">
+                  <Trophy className="w-4 h-4" />
+                  <span>الجوائز والحظ والسمات</span>
+                </span>
+                <span className="flex items-center gap-1 text-[11px] font-extrabold tabular-nums text-amber-200">
+                  {activeContest && <span className="w-2 h-2 rounded-full bg-emerald-400" />}
+                  <span>
+                    {typeof currentUser.coins === 'number' ? currentUser.coins : INITIAL_USER_COINS} 🪙
+                  </span>
+                </span>
+              </button>
               {activeRoom.allowPrivateChat && (
                 <button
                   type="button"
                   onClick={() => {
                     setShowProfileMenu(false);
-                    openPrivateInsideRoom(privateTargetUser);
+                    openPrivateInsideRoom(null);
                   }}
                   className="w-full px-3.5 py-2.5 text-right text-xs font-semibold text-sky-300 hover:bg-neutral-800 flex items-center gap-2 cursor-pointer"
                 >
@@ -463,103 +537,83 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
           )}
         </div>
 
-        {/* Top-Right: Symmetrical Unified Control Dock (Members + Room + Admin) */}
-        <div
-          dir="rtl"
-          className="h-11 px-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/15 shadow-lg flex items-center gap-1 min-w-0"
-        >
-          <button
-            type="button"
-            onClick={() => {
-              setDrawerTab('members');
-              setShowDrawer(true);
-            }}
-            aria-label="المتواجدون"
-            title="المتواجدون"
-            className="h-8 px-2.5 rounded-full bg-white text-black hover:bg-neutral-200 flex items-center gap-1 text-xs font-bold cursor-pointer shrink-0 transition-colors"
-          >
-            <Users className="w-3.5 h-3.5" />
-            <span className="tabular-nums">{onlineUsers.length}</span>
-          </button>
+        {/* Top-Right: Standalone Private Controls ('القائمة' + Menu) when in Private Chat; Public Dock otherwise */}
+        {roomChannel === 'private' ? (
+          <div dir="rtl" className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (privateTargetUser) {
+                  openPrivateInsideRoom(null);
+                } else {
+                  setDrawerTab('members');
+                  setShowDrawer(true);
+                }
+              }}
+              className="h-11 px-3.5 rounded-full bg-[#1a1c24] hover:bg-[#252834] border border-amber-400/40 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-lg transition-colors"
+            >
+              <ArrowRight className="w-4 h-4 text-amber-300" />
+              <span>القائمة</span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setDrawerTab('rooms');
-              setShowDrawer(true);
-            }}
-            title="تبديل الغرفة"
-            className="h-8 px-2.5 rounded-full hover:bg-white/10 text-white flex items-center gap-1 text-xs font-bold cursor-pointer min-w-0 transition-colors"
-          >
-            {activeRoom.isLocked && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
-            <span className="truncate max-w-[95px] sm:max-w-[140px]">{activeRoom.name}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => onOpenAdminPanel('users')}
-            aria-label="قسم الإدارة"
-            title="الإدارة"
-            className="h-8 px-2.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-amber-300 flex items-center gap-1 text-xs font-bold cursor-pointer shrink-0 transition-colors"
-          >
-            <Shield className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">الإدارة</span>
-          </button>
-        </div>
-      </header>
-
-      {/* Slim In-Room Channel Strip when inside Private Chat */}
-      {roomChannel === 'private' && (
-        <div className="relative z-10 mx-3 mb-2 px-3 py-2 rounded-xl bg-black/85 backdrop-blur-sm border border-neutral-700 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 overflow-x-auto min-w-0">
-            <span className="text-xs font-bold text-amber-300 shrink-0">الدردشة الخاصة:</span>
-            {availablePrivateMembers.length === 0 ? (
-              <span className="text-xs text-neutral-400">لا يوجد أعضاء متاحون</span>
-            ) : (
-              availablePrivateMembers.map((u) => {
-                const isSelected = privateTargetUser?.id === u.id;
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => openPrivateInsideRoom(u)}
-                    className={`px-2.5 py-1 rounded-full text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
-                      isSelected
-                        ? 'bg-white text-black'
-                        : 'bg-neutral-900 text-neutral-200 hover:bg-neutral-800'
-                    }`}
-                  >
-                    <span className="w-5 h-5 rounded-full overflow-hidden bg-white text-black flex items-center justify-center shrink-0">
-                      {u.avatarUrl ? (
-                        <img
-                          src={u.avatarUrl}
-                          alt={u.name}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      ) : (
-                        <User className="w-3 h-3" />
-                      )}
-                    </span>
-                    <span className="truncate max-w-[90px]">{u.name}</span>
-                  </button>
-                );
-              })
-            )}
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerTab('members');
+                setShowDrawer(true);
+              }}
+              aria-label="القائمة الجانبية"
+              title="المتواجدون والغرف"
+              className="w-10 h-10 rounded-xl hover:bg-white/10 text-white flex items-center justify-center cursor-pointer transition-colors"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setRoomChannel('public');
-              setReplyTo(null);
-            }}
-            className="px-2.5 py-1 rounded-lg bg-white text-black text-xs font-bold shrink-0 flex items-center gap-1 cursor-pointer"
+        ) : (
+          <div
+            dir="rtl"
+            className="h-11 px-1.5 rounded-full bg-black/80 backdrop-blur-md border border-white/15 shadow-lg flex items-center gap-1 min-w-0"
           >
-            <ArrowRight className="w-3.5 h-3.5" />
-            <span>الروم العام</span>
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerTab('members');
+                setShowDrawer(true);
+              }}
+              aria-label="المتواجدون"
+              title="المتواجدون"
+              className="h-8 px-2.5 rounded-full bg-white text-black hover:bg-neutral-200 flex items-center gap-1 text-xs font-bold cursor-pointer shrink-0 transition-colors"
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span className="tabular-nums">{onlineUsers.length}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerTab('rooms');
+                setShowDrawer(true);
+              }}
+              title="تبديل الغرفة"
+              className="h-8 px-2.5 rounded-full hover:bg-white/10 text-white flex items-center gap-1 text-xs font-bold cursor-pointer min-w-0 transition-colors"
+            >
+              {activeRoom.isLocked && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
+              <span className="truncate max-w-[95px] sm:max-w-[140px]">{activeRoom.name}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onOpenAdminPanel('users')}
+              aria-label="قسم الإدارة"
+              title="الإدارة"
+              className="h-8 px-2.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/35 text-amber-300 flex items-center gap-1 text-xs font-bold cursor-pointer shrink-0 transition-colors"
+            >
+              <Shield className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">الإدارة</span>
+            </button>
+          </div>
+        )}
+      </header>
 
       {/* Pinned Announcement in Public Room */}
       {roomChannel === 'public' && activeRoom.pinnedMessage && (
@@ -576,275 +630,54 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
         </div>
       )}
 
-      {/* Chat Messages Feed (Strictly in front of background image via z-10) */}
-      <main
-        className="relative z-10 flex-1 overflow-y-auto px-3 sm:px-5 py-2 space-y-3"
-        onClick={() => {
-          if (showProfileMenu) setShowProfileMenu(false);
-          if (activeMsgActionsId) setActiveMsgActionsId(null);
-        }}
-      >
-        {roomChannel === 'private' ? (
-          !privateTargetUser ? (
-            <div className="max-w-lg mx-auto pt-4 space-y-2.5">
-              <div className="text-center">
-                <span className="inline-block px-4 py-1.5 rounded-full bg-black/80 backdrop-blur-xs border border-white/15 text-sm font-bold text-white mb-2">
-                  اختر عضواً لبدء الدردشة الخاصة داخل الروم
-                </span>
-              </div>
-              {availablePrivateMembers.length === 0 ? (
-                <div className="text-center py-8">
-                  <span className="inline-block px-4 py-2 rounded-xl bg-black/80 border border-white/15 text-xs text-neutral-200">
-                    لا يوجد أعضاء متاحون للدردشة الخاصة حالياً
-                  </span>
-                </div>
-              ) : (
-                availablePrivateMembers.map((u) => {
-                  const uRank = ranks.find((r) => r.id === u.rankId) || ranks[0];
-                  return (
-                    <button
-                      key={u.id}
-                      type="button"
-                      onClick={() => openPrivateInsideRoom(u)}
-                      className="w-full bg-[#161616] hover:bg-[#222222] rounded-xl p-3 flex items-center gap-3 text-right cursor-pointer transition-colors"
-                    >
-                      <div className="w-11 h-11 rounded-full bg-white text-black overflow-hidden flex items-center justify-center shrink-0">
-                        {u.avatarUrl ? (
-                          <img
-                            src={u.avatarUrl}
-                            alt={u.name}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                        ) : (
-                          <User className="w-5 h-5" />
-                        )}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="font-bold text-sm text-white truncate">{u.name}</span>
-                          {uRank.enabled && (
-                            <span className="text-xs font-semibold" style={{ color: uRank.badgeColor }}>
-                              {uRank.name}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-neutral-400 truncate mt-0.5">
-                          {u.status || (u.isOnline ? 'متصل الآن' : 'غير متصل')}
-                        </p>
-                      </div>
-                    </button>
-                  );
-                })
-              )}
-            </div>
-          ) : activePrivateMsgs.length === 0 ? (
-            <div className="h-full flex items-center justify-center">
-              <span className="px-4 py-2 rounded-xl bg-black/80 backdrop-blur-xs border border-white/15 text-xs text-white">
-                ابدأ الدردشة الخاصة مع {privateTargetUser.name}
-              </span>
-            </div>
-          ) : (
-            activePrivateMsgs.map((pm) => {
-              const isMine = pm.fromId === currentUser.id;
-              const senderObj =
-                users.find((u) => u.id === pm.fromId) ||
-                (isMine ? currentUser : privateTargetUser);
-              const senderRank =
-                ranks.find((r) => r.id === (pm.senderRankId || senderObj.rankId)) || ranks[0];
-              const baseColor = pm.bubbleColor || senderObj.customBubbleColor || senderRank.bubbleColor;
-
+      {roomChannel === 'private' ? (
+        <PrivateChatView
+          currentUser={currentUser}
+          targetUser={privateTargetUser}
+          allUsers={users}
+          ranks={ranks}
+          activeRoom={activeRoom}
+          privateMessages={privateMessages}
+          activeMsgActionsId={activeMsgActionsId}
+          onSetActiveMsgActionsId={setActiveMsgActionsId}
+          onSelectPartner={(u) => openPrivateInsideRoom(u)}
+          onExitToPublicRoom={() => {
+            setRoomChannel('public');
+            setReplyTo(null);
+            setShowEmojiMenu(false);
+          }}
+          onViewProfile={(u) => openProfileInsideRoom(u, 'view')}
+          onReactPrivateMessage={onReactPrivateMessage}
+          onDeletePrivateMessage={onDeletePrivateMessage}
+          onReplyToMessage={(r) => setReplyTo(r)}
+          onCopyNameToInput={handleCopyNameToInput}
+          onOpenLightbox={(url) => setLightboxUrl(url)}
+          endRef={messagesEndRef}
+        />
+      ) : (
+        <main
+          className="relative z-10 flex-1 overflow-y-auto px-3 sm:px-5 py-2 space-y-3"
+          onClick={() => {
+            if (showProfileMenu) setShowProfileMenu(false);
+            if (activeMsgActionsId) setActiveMsgActionsId(null);
+          }}
+        >
+          {messages.map((msg) => {
+            if (msg.senderId === 'system' || msg.type === 'system') {
               return (
-                <div
-                  key={pm.id}
-                  className={`flex items-start gap-2.5 ${isMine ? 'flex-row' : 'flex-row-reverse'}`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => openProfileInsideRoom(senderObj, 'view')}
-                    className="w-14 h-14 sm:w-16 sm:h-16 rounded-full bg-white text-black overflow-hidden flex items-center justify-center shrink-0 border-2 border-amber-300/75 shadow-lg cursor-pointer hover:scale-105 transition-transform"
-                  >
-                    {senderObj.avatarUrl || pm.fromAvatar ? (
-                      <img
-                        src={senderObj.avatarUrl || pm.fromAvatar}
-                        alt={pm.fromName}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover"
-                      />
-                    ) : (
-                      <User className="w-7 h-7" />
-                    )}
-                  </button>
-
-                  <div
-                    className={`flex flex-col min-w-0 max-w-[calc(100%-70px)] sm:max-w-[74%] ${
-                      isMine ? 'items-start' : 'items-end'
-                    }`}
-                  >
-                    <div className="inline-flex items-center gap-1.5 mb-1 px-2.5 py-0.5 rounded-full bg-black/80 backdrop-blur-xs border border-white/15 text-xs shadow">
-                      <button
-                        type="button"
-                        onClick={() => openProfileInsideRoom(senderObj, 'view')}
-                        className="font-bold text-white hover:underline cursor-pointer"
-                      >
-                        {senderObj.name || pm.fromName}
-                      </button>
-                      <span className="text-neutral-500">·</span>
-                      <span className="font-semibold" style={{ color: senderRank.badgeColor }}>
-                        {pm.senderRankName || senderRank.name}
-                      </span>
+                <div key={msg.id} className="flex justify-center py-1">
+                  <div className="max-w-[92%] sm:max-w-lg px-4 py-2 rounded-2xl bg-gradient-to-l from-amber-500/20 via-black/85 to-amber-500/20 border border-amber-400/45 text-center shadow-lg">
+                    <div className="text-[11px] font-extrabold text-amber-300 mb-0.5">
+                      {msg.senderName}
                     </div>
-
-                    {/* Full Multi-Color Expanding Rectangle with Word-by-Word Color & Grow/Shrink */}
-                    <div
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveMsgActionsId((prev) => (prev === pm.id ? null : pm.id));
-                      }}
-                      style={getColorfulBubbleStyle(baseColor)}
-                      className={`w-fit max-w-full rounded-lg px-3.5 py-2 shadow-md cursor-pointer colorful-bubble-bg ${
-                        isMine ? 'animate-bubble-expand' : 'animate-bubble-expand-own'
-                      }`}
-                    >
-                      {pm.replyTo && (
-                        <div className="mb-1.5 px-2.5 py-1 rounded bg-black/35 text-xs text-white/90">
-                          <div className="font-bold">{pm.replyTo.senderName}</div>
-                          <div className="truncate max-w-[200px]">
-                            {formatReplySnippet(pm.replyTo.text)}
-                          </div>
-                        </div>
-                      )}
-
-                      {pm.type === 'image' && pm.mediaUrl && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setLightboxUrl(pm.mediaUrl!);
-                          }}
-                          className="block mb-1 cursor-pointer"
-                        >
-                          <img
-                            src={pm.mediaUrl}
-                            alt="صورة خاصة"
-                            referrerPolicy="no-referrer"
-                            className="max-w-[240px] max-h-[260px] rounded object-cover"
-                          />
-                        </button>
-                      )}
-
-                      {pm.type === 'video' && pm.mediaUrl && (
-                        <video
-                          src={pm.mediaUrl}
-                          controls
-                          playsInline
-                          className="max-w-[260px] max-h-[240px] rounded mb-1 bg-black"
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      )}
-
-                      {pm.type === 'audio' && pm.mediaUrl && (
-                        <audio
-                          src={pm.mediaUrl}
-                          controls
-                          className="max-w-[230px] h-9 my-0.5"
-                          onClick={(e) => e.stopPropagation()}
-                        />
-                      )}
-
-                      {pm.text && pm.type !== 'audio' && (
-                        <ColorfulWords text={pm.text} className={fontSizeClass} />
-                      )}
-
-                      <div className="mt-1 flex items-center justify-end gap-2 text-[10px] text-white/80 tabular-nums">
-                        <span>
-                          {new Date(pm.createdAt).toLocaleTimeString('ar-EG', {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
-                      </div>
+                    <div className="text-xs sm:text-sm font-bold text-amber-100 leading-relaxed">
+                      {msg.text}
                     </div>
-
-                    {pm.reactions && Object.keys(pm.reactions).length > 0 && (
-                      <div className="flex flex-wrap gap-1 mt-1">
-                        {Object.entries(pm.reactions).map(([emoji, userIds]) => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() => onReactPrivateMessage(pm.id, emoji)}
-                            className={`px-1.5 py-0.5 rounded bg-[#1d1d1d] border text-xs flex items-center gap-1 cursor-pointer ${
-                              userIds.includes(currentUser.id)
-                                ? 'border-white/60 text-white'
-                                : 'border-neutral-800 text-neutral-300'
-                            }`}
-                          >
-                            <span>
-                              <Html5AnimatedEmoji char={emoji} size="sm" />
-                            </span>
-                            <span className="tabular-nums text-[10px]">{userIds.length}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-
-                    {activeMsgActionsId === pm.id && (
-                      <div
-                        onClick={(e) => e.stopPropagation()}
-                        className="mt-1.5 bg-[#181818] border border-neutral-700 rounded-lg px-2 py-1 flex items-center gap-1.5 z-10"
-                      >
-                        {REACTION_EMOJIS.map((em) => (
-                          <button
-                            key={em}
-                            type="button"
-                            onClick={() => {
-                              onReactPrivateMessage(pm.id, em);
-                              setActiveMsgActionsId(null);
-                            }}
-                            className="hover:scale-125 transition-transform px-0.5 cursor-pointer flex items-center"
-                          >
-                            <Html5AnimatedEmoji char={em} size="sm" />
-                          </button>
-                        ))}
-                        <span className="w-px h-4 bg-neutral-700 mx-0.5" />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setReplyTo({
-                              id: pm.id,
-                              senderName: senderObj.name || pm.fromName,
-                              text: formatReplySnippet(
-                                pm.text,
-                                pm.type === 'image' ? 'صورة' : pm.type === 'video' ? 'فيديو' : 'صوت'
-                              ),
-                            });
-                            setActiveMsgActionsId(null);
-                          }}
-                          className="text-neutral-300 hover:text-white p-1 cursor-pointer"
-                          title="رد"
-                        >
-                          <Reply className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onDeletePrivateMessage(pm.id);
-                            setActiveMsgActionsId(null);
-                          }}
-                          className="text-red-400 hover:text-red-300 p-1 cursor-pointer"
-                          title="حذف"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    )}
                   </div>
                 </div>
               );
-            })
-          )
-        ) : (
-          messages.map((msg) => {
+            }
+
             const isMine = msg.senderId === currentUser.id;
             const foundUser = users.find((u) => u.id === msg.senderId);
             const senderObj: UserProfile = foundUser || {
@@ -898,96 +731,134 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
                   )}
                 </button>
 
-                <div
-                  className={`flex flex-col min-w-0 max-w-[calc(100%-70px)] sm:max-w-[74%] ${
-                    isMine ? 'items-start' : 'items-end'
-                  }`}
-                >
-                  {/* Sender Name & Rank Metadata with high-contrast pill backing */}
-                  <div className="inline-flex items-center gap-1.5 mb-1 px-2.5 py-0.5 rounded-full bg-black/80 backdrop-blur-xs border border-white/15 text-xs shadow">
-                    <button
-                      type="button"
-                      onClick={() => openProfileInsideRoom(senderObj, 'view')}
-                      className="font-bold text-white hover:underline cursor-pointer"
+                {(() => {
+                  const activeBubbleColor = isPresetBubbleColor(msg.bubbleColor)
+                    ? msg.bubbleColor
+                    : isPresetBubbleColor(foundUser?.customBubbleColor)
+                      ? foundUser?.customBubbleColor
+                      : senderRank.bubbleColor;
+                  const palette = getBubblePalette(activeBubbleColor);
+
+                  return (
+                    <div
+                      className={`flex flex-col min-w-0 max-w-[calc(100%-70px)] sm:max-w-[74%] ${
+                        isMine ? 'items-start' : 'items-end'
+                      }`}
                     >
-                      {displayName}
-                    </button>
-                    <span className="text-neutral-500">·</span>
-                    <span className="font-semibold" style={{ color: senderRank.badgeColor }}>
-                      {senderRank.enabled ? senderRank.name : msg.senderRankName}
-                    </span>
-                  </div>
-
-                  {/* Full Multi-Color Fitted Expanding Rectangle with Word-by-Word Color & Grow/Shrink */}
-                  <div
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setActiveMsgActionsId((prev) => (prev === msg.id ? null : msg.id));
-                    }}
-                    style={getColorfulBubbleStyle(msg.bubbleColor)}
-                    className={`w-fit max-w-full rounded-lg px-3.5 py-2 shadow-md cursor-pointer colorful-bubble-bg ${
-                      isMine ? 'animate-bubble-expand' : 'animate-bubble-expand-own'
-                    }`}
-                  >
-                    {msg.replyTo && (
-                      <div className="mb-1.5 px-2.5 py-1 rounded bg-black/35 text-xs text-white/90">
-                        <div className="font-bold">{msg.replyTo.senderName}</div>
-                        <div className="truncate max-w-[200px]">
-                          {formatReplySnippet(msg.replyTo.text)}
-                        </div>
-                      </div>
-                    )}
-
-                    {msg.type === 'image' && msg.mediaUrl && (
-                      <button
-                        type="button"
+                      <div
                         onClick={(e) => {
                           e.stopPropagation();
-                          setLightboxUrl(msg.mediaUrl!);
+                          setActiveMsgActionsId((prev) => (prev === msg.id ? null : msg.id));
                         }}
-                        className="block mb-1 cursor-pointer"
+                        style={getColorfulBubbleStyle(activeBubbleColor)}
+                        className={`relative w-fit min-w-[165px] max-w-full rounded-md px-3 py-2 cursor-pointer ${
+                          isMine ? 'animate-bubble-expand' : 'animate-bubble-expand-own'
+                        }`}
                       >
-                        <img
-                          src={msg.mediaUrl}
-                          alt="صورة مرسلة"
-                          referrerPolicy="no-referrer"
-                          className="max-w-[240px] max-h-[260px] rounded object-cover"
+                        <span
+                          aria-hidden="true"
+                          className={`absolute top-3 w-0 h-0 border-y-[6px] border-y-transparent ${
+                            isMine ? '-right-[6px] border-l-[7px]' : '-left-[6px] border-r-[7px]'
+                          }`}
+                          style={
+                            isMine
+                              ? { borderLeftColor: palette.bg }
+                              : { borderRightColor: palette.bg }
+                          }
                         />
-                      </button>
-                    )}
 
-                    {msg.type === 'video' && msg.mediaUrl && (
-                      <video
-                        src={msg.mediaUrl}
-                        controls
-                        playsInline
-                        className="max-w-[260px] max-h-[240px] rounded mb-1 bg-black"
-                        onClick={(e) => e.stopPropagation()}
-                      />
-                    )}
+                        <div className="flex items-center justify-between gap-4 mb-1 text-xs">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleCopyNameToInput(displayName);
+                            }}
+                            title="اضغط لنسخ الاسم إلى مربع الكتابة"
+                            className="font-bold hover:underline cursor-pointer transition-colors truncate text-right"
+                          >
+                            <StyledMemberName
+                              name={displayName}
+                              nameThemeId={foundUser?.nameThemeId}
+                              nameFontId={foundUser?.nameFontId}
+                              nameFrameId={foundUser?.nameFrameId}
+                              fallbackColor={palette.nameColor}
+                            />
+                          </button>
 
-                    {msg.type === 'audio' && msg.mediaUrl && (
-                      <audio
-                        src={msg.mediaUrl}
-                        controls
-                        className="max-w-[230px] h-9 my-0.5"
-                        onClick={(e) => e.stopPropagation()}
-                      />
-                    )}
+                          <span
+                            className="text-[10px] font-medium tabular-nums shrink-0"
+                            style={{ color: palette.timeColor }}
+                          >
+                            {new Date(msg.createdAt).toLocaleTimeString('ar-EG', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
 
-                    {msg.text && msg.type !== 'audio' && (
-                      <ColorfulWords text={msg.text} className={fontSizeClass} />
-                    )}
+                        {msg.replyTo && (
+                          <div
+                            className="mb-1.5 px-2.5 py-1 rounded text-xs"
+                            style={{
+                              backgroundColor: palette.replyBg,
+                              color: palette.replyText,
+                            }}
+                          >
+                            <div className="font-bold">{msg.replyTo.senderName}</div>
+                            <div className="truncate max-w-[200px] opacity-90">
+                              {formatReplySnippet(msg.replyTo.text)}
+                            </div>
+                          </div>
+                        )}
 
-                    <div className="mt-1 flex items-center justify-end gap-2 text-[10px] text-white/80 tabular-nums">
-                      <span>
-                        {new Date(msg.createdAt).toLocaleTimeString('ar-EG', {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
-                    </div>
-                  </div>
+                        {msg.type === 'image' && msg.mediaUrl && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setLightboxUrl(msg.mediaUrl!);
+                            }}
+                            className="block mb-1 cursor-pointer"
+                          >
+                            <img
+                              src={msg.mediaUrl}
+                              alt="صورة مرسلة"
+                              referrerPolicy="no-referrer"
+                              className="max-w-[240px] max-h-[260px] rounded object-cover"
+                            />
+                          </button>
+                        )}
+
+                        {msg.type === 'video' && msg.mediaUrl && (
+                          <video
+                            src={msg.mediaUrl}
+                            controls
+                            playsInline
+                            className="max-w-[260px] max-h-[240px] rounded mb-1 bg-black"
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        )}
+
+                        {msg.type === 'audio' && msg.mediaUrl && (
+                          <audio
+                            src={msg.mediaUrl}
+                            controls
+                            className="max-w-[230px] h-9 my-0.5"
+                            onClick={(e) => e.stopPropagation()}
+                          />
+                        )}
+
+                        {msg.text && msg.type !== 'audio' && (
+                          <ColorfulWords
+                            text={msg.text}
+                            customTextColor={foundUser?.customTextColor || msg.textColor}
+                            defaultTextColor={palette.textColor}
+                            isLightBubble={palette.isLight}
+                            className={fontSizeClass}
+                          />
+                        )}
+                      </div>
 
                   {/* Reactions Row */}
                   {msg.reactions && Object.keys(msg.reactions).length > 0 && (
@@ -1065,16 +936,18 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
                       )}
                     </div>
                   )}
-                </div>
+                    </div>
+                  );
+                })()}
               </div>
             );
-          })
-        )}
-        <div ref={messagesEndRef} />
-      </main>
+          })}
+          <div ref={messagesEndRef} />
+        </main>
+      )}
 
       {/* Reply Preview */}
-      {replyTo && (
+      {(roomChannel === 'public' || privateTargetUser) && replyTo && (
         <div className="relative z-10 mx-3 mb-1 px-3 py-1.5 rounded-lg bg-black/90 border border-neutral-700 flex items-center justify-between text-xs shrink-0">
           <div className="min-w-0">
             <span className="text-neutral-400">رد على </span>
@@ -1092,7 +965,7 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
       )}
 
       {/* Emoji (HTML5 Animated) + Custom Rectangle Color Picker Popover */}
-      {showEmojiMenu && (
+      {(roomChannel === 'public' || privateTargetUser) && showEmojiMenu && (
         <div className="relative z-20 mx-3 mb-2 bg-[#141414]/95 backdrop-blur-md border border-neutral-700 rounded-xl p-3 space-y-3 shrink-0 shadow-2xl">
           {activeRoom.allowEmojis && (
             <div className="space-y-2">
@@ -1154,137 +1027,175 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
               </button>
             </div>
 
-            {activeRoom.allowVoice && (
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 type="button"
-                onClick={toggleVoiceRecording}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                  isRecording
-                    ? 'bg-red-600 text-white animate-pulse'
-                    : 'bg-neutral-800 text-white hover:bg-neutral-700'
-                }`}
+                onClick={() => {
+                  setShowEmojiMenu(false);
+                  setShowThemeStudio(true);
+                }}
+                className="px-3 py-1.5 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/45 text-amber-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                {isRecording ? (
-                  <>
-                    <Square className="w-3.5 h-3.5 fill-white" />
-                    <span>إيقاف وإرسال الصوت</span>
-                  </>
-                ) : (
-                  <>
-                    <Mic className="w-3.5 h-3.5" />
-                    <span>رسالة صوتية</span>
-                  </>
-                )}
+                <Sparkles className="w-3.5 h-3.5" />
+                <span>سمات الاسم والنص</span>
               </button>
-            )}
+
+              {activeRoom.allowVoice && (
+                <button
+                  type="button"
+                  onClick={toggleVoiceRecording}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                    isRecording
+                      ? 'bg-red-600 text-white animate-pulse'
+                      : 'bg-neutral-800 text-white hover:bg-neutral-700'
+                  }`}
+                >
+                  {isRecording ? (
+                    <>
+                      <Square className="w-3.5 h-3.5 fill-white" />
+                      <span>إيقاف وإرسال الصوت</span>
+                    </>
+                  ) : (
+                    <>
+                      <Mic className="w-3.5 h-3.5" />
+                      <span>رسالة صوتية</span>
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
         </div>
       )}
 
       {/* Bottom Bar with compact legendary medallion icons so text input is wide */}
-      <form
-        onSubmit={handleSendText}
-        dir="ltr"
-        className="relative z-20 px-2.5 pb-3 pt-2 flex items-end gap-1.5 shrink-0 bg-black/80 backdrop-blur-sm border-t border-white/10"
-      >
-        <button
-          type="submit"
-          disabled={!text.trim() || uploading || (roomChannel === 'private' && !privateTargetUser)}
-          aria-label="إرسال"
-          title="إرسال"
-          className="w-8 h-8 rounded-full flex items-center justify-center hover:scale-110 active:scale-95 transition-transform disabled:opacity-50 cursor-pointer shrink-0"
-        >
-          <img
-            src={CUSTOM_ICONS.send}
-            alt="إرسال"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-contain"
-          />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setShowEmojiMenu((v) => !v)}
-          aria-label="ايموجي"
-          title="ايموجي وألوان"
-          className="w-8 h-8 rounded-full flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer shrink-0"
-        >
-          <img
-            src={CUSTOM_ICONS.emoji}
-            alt="ايموجي"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-contain"
-          />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => videoInputRef.current?.click()}
-          disabled={!activeRoom.allowVideos || uploading || (roomChannel === 'private' && !privateTargetUser)}
-          aria-label="فيديو"
-          title="فيديو"
-          className="w-8 h-8 rounded-full flex items-center justify-center hover:scale-110 active:scale-95 transition-transform disabled:opacity-40 cursor-pointer shrink-0"
-        >
-          <img
-            src={CUSTOM_ICONS.video}
-            alt="فيديو"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-contain"
-          />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => photoInputRef.current?.click()}
-          disabled={!activeRoom.allowPhotos || uploading || (roomChannel === 'private' && !privateTargetUser)}
-          aria-label="الكاميرا"
-          title="الكاميرا"
-          className="w-8 h-8 rounded-full flex items-center justify-center hover:scale-110 active:scale-95 transition-transform disabled:opacity-40 cursor-pointer shrink-0"
-        >
-          <img
-            src={CUSTOM_ICONS.camera}
-            alt="الكاميرا"
-            referrerPolicy="no-referrer"
-            className="w-full h-full object-contain"
-          />
-        </button>
-
-        <input
-          ref={photoInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp,image/gif"
-          onChange={(e) => handleFileSend(e, 'image')}
-          className="hidden"
-        />
-        <input
-          ref={videoInputRef}
-          type="file"
-          accept="video/mp4,video/webm,video/quicktime"
-          onChange={(e) => handleFileSend(e, 'video')}
-          className="hidden"
-        />
-
-        <input
-          type="text"
+      {roomChannel === 'private' &&
+      privateTargetUser &&
+      (!activeRoom.allowPrivateChat ||
+        privateTargetUser.privateChatSetting === 'deny' ||
+        currentUser.privateChatSetting === 'deny') ? (
+        <div
           dir="rtl"
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onFocus={() => setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 150)}
-          disabled={roomChannel === 'private' && !privateTargetUser}
-          placeholder={
-            roomChannel === 'private'
-              ? privateTargetUser
-                ? `رسالة خاصة إلى ${privateTargetUser.name}`
-                : 'اختر عضواً أولاً'
-              : activeRoom.isLocked
-                ? 'الروم مغلق'
-                : currentUser.isMuted
-                  ? 'أنت مكتوم حالياً'
-                  : 'رسالة'
-          }
-          className="flex-1 bg-transparent border-b border-neutral-400 focus:border-white py-1.5 px-1 text-white placeholder:text-[#9a9a9a] text-base text-right focus:outline-none min-w-0"
-        />
-      </form>
+          className="relative z-20 px-4 py-3 flex items-center justify-center gap-2 shrink-0 bg-[#121318]/95 backdrop-blur-sm border-t border-amber-400/25 text-xs sm:text-sm font-semibold text-neutral-300"
+        >
+          <Ban className="w-4 h-4 text-red-400 shrink-0" />
+          <span>
+            {!activeRoom.allowPrivateChat
+              ? 'تم إغلاق الخاص من إدارة التطبيق'
+              : privateTargetUser.privateChatSetting === 'deny'
+                ? `${privateTargetUser.name} أغلق استقبال الرسائل الخاصة`
+                : 'قمت بإغلاق الخاص من إعدادات ملفك'}
+          </span>
+        </div>
+      ) : (
+        (roomChannel === 'public' || privateTargetUser) && (
+          <form
+            onSubmit={handleSendText}
+            dir="ltr"
+            className={`relative z-20 px-2.5 pb-3 pt-2 flex items-end gap-1.5 shrink-0 ${
+              roomChannel === 'private'
+                ? 'bg-[#0b0c10] border-t border-white/10'
+                : 'bg-black/85 backdrop-blur-sm border-t border-white/10'
+            }`}
+          >
+          <button
+            type="submit"
+            disabled={!text.trim() || uploading}
+            aria-label="إرسال"
+            title="إرسال"
+            className="w-8 h-8 rounded-full flex items-center justify-center hover:scale-110 active:scale-95 transition-transform disabled:opacity-50 cursor-pointer shrink-0"
+          >
+            <img
+              src={CUSTOM_ICONS.send}
+              alt="إرسال"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowEmojiMenu((v) => !v)}
+            aria-label="ايموجي"
+            title="ايموجي وألوان"
+            className="w-8 h-8 rounded-full flex items-center justify-center hover:scale-110 active:scale-95 transition-transform cursor-pointer shrink-0"
+          >
+            <img
+              src={CUSTOM_ICONS.emoji}
+              alt="ايموجي"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => videoInputRef.current?.click()}
+            disabled={!activeRoom.allowVideos || uploading}
+            aria-label="فيديو"
+            title="فيديو"
+            className="w-8 h-8 rounded-full flex items-center justify-center hover:scale-110 active:scale-95 transition-transform disabled:opacity-40 cursor-pointer shrink-0"
+          >
+            <img
+              src={CUSTOM_ICONS.video}
+              alt="فيديو"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => photoInputRef.current?.click()}
+            disabled={!activeRoom.allowPhotos || uploading}
+            aria-label="الكاميرا"
+            title="الكاميرا"
+            className="w-8 h-8 rounded-full flex items-center justify-center hover:scale-110 active:scale-95 transition-transform disabled:opacity-40 cursor-pointer shrink-0"
+          >
+            <img
+              src={CUSTOM_ICONS.camera}
+              alt="الكاميرا"
+              referrerPolicy="no-referrer"
+              className="w-full h-full object-contain"
+            />
+          </button>
+
+          <input
+            ref={photoInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            onChange={(e) => handleFileSend(e, 'image')}
+            className="hidden"
+          />
+          <input
+            ref={videoInputRef}
+            type="file"
+            accept="video/mp4,video/webm,video/quicktime"
+            onChange={(e) => handleFileSend(e, 'video')}
+            className="hidden"
+          />
+
+          <input
+            ref={textInputRef}
+            type="text"
+            dir="rtl"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onFocus={() => setTimeout(() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 150)}
+            placeholder={
+              roomChannel === 'private'
+                ? `رسالة خاصة إلى ${privateTargetUser?.name || ''}`
+                : activeRoom.isLocked
+                  ? 'الروم مغلق'
+                  : currentUser.isMuted
+                    ? 'أنت مكتوم حالياً'
+                    : 'رسالة'
+            }
+            className="flex-1 bg-transparent border-b border-neutral-400 focus:border-white py-1.5 px-1 text-white placeholder:text-[#9a9a9a] text-base text-right focus:outline-none min-w-0"
+          />
+        </form>
+        )
+      )}
 
       {/* In-Room Profile Panel (View or Edit Profile seamlessly inside the Room) */}
       {inRoomProfile && viewedProfileUser && (
@@ -1328,6 +1239,7 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
               </div>
               <ProfileSetupScreen
                 profile={currentUser}
+                ranks={ranks}
                 onChange={onProfileChange}
                 onSaveAndEnterChat={() => setInRoomProfile(null)}
                 onOpenProfileView={() =>
@@ -1418,7 +1330,14 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
                         </div>
                         <div className="flex-1 min-w-0">
                           <div className="flex items-center gap-2">
-                            <span className="font-bold text-sm text-white truncate">{u.name}</span>
+                            <span className="font-bold text-sm text-white truncate">
+                              <StyledMemberName
+                                name={u.name}
+                                nameThemeId={u.nameThemeId}
+                                nameFontId={u.nameFontId}
+                                nameFrameId={u.nameFrameId}
+                              />
+                            </span>
                             {uRank.enabled && (
                               <span
                                 className="text-xs font-semibold shrink-0"
@@ -1581,6 +1500,18 @@ export const ChatRoomScreen: React.FC<ChatRoomScreenProps> = ({
           />
         </div>
       )}
+      <NameThemeCustomizerModal
+        isOpen={showThemeStudio}
+        onClose={() => setShowThemeStudio(false)}
+        profile={currentUser}
+        ranks={ranks}
+        onChange={onProfileChange}
+        onBuyItem={onBuyItem}
+        onOpenRewardsModal={() => {
+          setShowThemeStudio(false);
+          onOpenRewardsModal('store');
+        }}
+      />
     </div>
   );
 };

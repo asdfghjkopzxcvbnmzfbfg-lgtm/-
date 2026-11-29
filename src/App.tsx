@@ -4,12 +4,16 @@ import { ChatRoomScreen } from './components/ChatRoomScreen';
 import { PrivateChatModal } from './components/PrivateChatModal';
 import { ProfileSetupScreen } from './components/ProfileSetupScreen';
 import { ProfileViewerScreen } from './components/ProfileViewerScreen';
+import { RewardsLuckModal, type WheelSpinResult } from './components/RewardsLuckModal';
+import { INITIAL_USER_COINS } from './constants/rewardsCatalog';
 import {
   DEFAULT_RANKS,
+  type ActiveContest,
   type AdminLogEntry,
   type BotSettings,
   type ChatMessage,
   type ChatRoom,
+  type ContestWinnerEntry,
   type PrivateMessage,
   type RankConfig,
   type UserProfile,
@@ -68,6 +72,13 @@ function createDefaultProfile(): UserProfile {
           notificationSetting: parsed.notificationSetting || 'icon_only',
           rankId: parsed.rankId || 'member',
           customBubbleColor: parsed.customBubbleColor || '',
+          nameThemeId: parsed.nameThemeId || 'classic',
+          nameFontId: parsed.nameFontId || 'cairo',
+          nameFrameId: parsed.nameFrameId || 'none',
+          customTextColor: parsed.customTextColor || '',
+          coins: parsed.coins ?? INITIAL_USER_COINS,
+          unlockedItems: parsed.unlockedItems || [],
+          lastLuckSpinAt: parsed.lastLuckSpinAt || 0,
           stars: parsed.stars || 0,
           starredBy: parsed.starredBy || [],
           photos: parsed.photos || [],
@@ -96,6 +107,13 @@ function createDefaultProfile(): UserProfile {
     notificationSetting: 'icon_only',
     rankId: 'member',
     customBubbleColor: '',
+    nameThemeId: 'classic',
+    nameFontId: 'cairo',
+    nameFrameId: 'none',
+    customTextColor: '',
+    coins: INITIAL_USER_COINS,
+    unlockedItems: [],
+    lastLuckSpinAt: 0,
     stars: 0,
     starredBy: [],
     photos: [],
@@ -152,15 +170,25 @@ export default function App() {
     adminBotName: 'حورس الحارس 🛡️',
     autoKickOnProfanity: true,
     socialReplyMode: 'smart',
+    quizBotEnabled: true,
+    quizBotName: 'حكيم المسابقات ❓',
+    quizIntervalSeconds: 90,
+    quizPrizeCoins: 100,
   });
 
   // Admin token held strictly in memory (never localStorage)
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
   const [adminInitialTab, setAdminInitialTab] = useState<
-    'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'logs'
+    'users' | 'ranks' | 'room' | 'rooms' | 'bots' | 'contests' | 'logs'
   >('users');
   const [adminTargetUserId, setAdminTargetUserId] = useState<string | null>(null);
+
+  const [activeContest, setActiveContest] = useState<ActiveContest | null>(null);
+  const [contestWinners, setContestWinners] = useState<ContestWinnerEntry[]>([]);
+  const [rewardsModalOpen, setRewardsModalOpen] = useState(false);
+  const [rewardsInitialTab, setRewardsInitialTab] = useState<'wheel' | 'contests' | 'store'>('wheel');
+  const [wheelResult, setWheelResult] = useState<WheelSpinResult | null>(null);
 
   const [viewedUserId, setViewedUserId] = useState<string | null>(null);
   const [privateChatOpen, setPrivateChatOpen] = useState(false);
@@ -290,6 +318,10 @@ export default function App() {
           if (data.botSettings) {
             setBotSettings(data.botSettings as BotSettings);
           }
+          setActiveContest((data.activeContest as ActiveContest) || null);
+          if (Array.isArray(data.contestWinners)) {
+            setContestWinners(data.contestWinners as ContestWinnerEntry[]);
+          }
           setBannedBanner('');
           return;
         }
@@ -415,7 +447,48 @@ export default function App() {
         if (type === 'room:switched') {
           setActiveRoomId(data.roomId as string);
           setMessages((data.messages as ChatMessage[]) || []);
+          setActiveContest((data.activeContest as ActiveContest) || null);
+          if (Array.isArray(data.contestWinners)) {
+            setContestWinners(data.contestWinners as ContestWinnerEntry[]);
+          }
           setRoomPasswordPrompt(null);
+          return;
+        }
+
+        if (type === 'contest:updated') {
+          if ((data.roomId as string) === activeRoomIdRef.current) {
+            setActiveContest((data.contest as ActiveContest) || null);
+          }
+          if (Array.isArray(data.contestWinners)) {
+            setContestWinners(data.contestWinners as ContestWinnerEntry[]);
+          }
+          const winner = data.winner as
+            | { name?: string; prizeCoins?: number; starsGained?: number }
+            | undefined;
+          if (winner?.name && typeof winner.prizeCoins === 'number') {
+            showToast(
+              winner.starsGained
+                ? `🏆 مبروك لـ ${winner.name}! +${winner.prizeCoins} كوينز و +${winner.starsGained} ⭐ تقييم!`
+                : `🏆 مبروك لـ ${winner.name} الفوز بـ ${winner.prizeCoins} كوينز!`
+            );
+          }
+          return;
+        }
+
+        if (type === 'rewards:wheel_result') {
+          setWheelResult({
+            segmentIndex: Number(data.segmentIndex) || 0,
+            coinsWon: Number(data.coinsWon) || 0,
+            label: String(data.label || ''),
+            newBalance: Number(data.newBalance) || 0,
+            nextSpinAt: Number(data.nextSpinAt) || 0,
+            timestamp: Date.now(),
+          });
+          return;
+        }
+
+        if (type === 'rewards:bought') {
+          showToast('تم شراء وتفعيل العنصر بنجاح ✨');
           return;
         }
 
@@ -480,6 +553,7 @@ export default function App() {
               ranks?: RankConfig[];
               users?: UserProfile[];
               botSettings?: BotSettings;
+              contestWinners?: ContestWinnerEntry[];
             } | null
           ) => {
             if (data?.messages && data.messages.length > 0) {
@@ -488,6 +562,7 @@ export default function App() {
             if (data?.ranks) setRanks(data.ranks);
             if (data?.users) setUsers((prev) => (prev.length === 0 ? data.users! : prev));
             if (data?.botSettings) setBotSettings(data.botSettings);
+            if (Array.isArray(data?.contestWinners)) setContestWinners(data.contestWinners);
           }
         )
         .catch(() => {
@@ -627,6 +702,7 @@ export default function App() {
           )}
           <ProfileSetupScreen
             profile={myProfile}
+            ranks={ranks}
             onChange={handleProfileDraftChange}
             onSaveAndEnterChat={handleSaveAndEnterChat}
             onOpenProfileView={() => handleOpenProfileView(myProfile, 'setup')}
@@ -736,6 +812,12 @@ export default function App() {
             setAdminTargetUserId(targetId || null);
             setAdminModalOpen(true);
           }}
+          activeContest={activeContest}
+          onOpenRewardsModal={(tab = 'wheel') => {
+            setRewardsInitialTab(tab);
+            setRewardsModalOpen(true);
+          }}
+          onBuyItem={(itemKey) => sendWs({ type: 'rewards:buy_item', itemKey })}
           roomPasswordPrompt={roomPasswordPrompt}
           onDismissRoomPasswordPrompt={() => setRoomPasswordPrompt(null)}
           toastMessage={toastMessage}
@@ -756,13 +838,21 @@ export default function App() {
         onUpdateCustomColor={(color) =>
           handleProfileDraftChange({ customBubbleColor: color })
         }
+        onProfileChange={handleProfileDraftChange}
+        onBuyItem={(itemKey) => sendWs({ type: 'rewards:buy_item', itemKey })}
+        onOpenRewardsModal={() => {
+          setRewardsInitialTab('store');
+          setRewardsModalOpen(true);
+        }}
         onSelectConversation={(u) => {
           setPrivateTargetUser(u);
-          setPrivateMessages((prev) =>
-            prev.map((pm) =>
-              pm.fromId === u.id && pm.toId === myProfile.id ? { ...pm, read: true } : pm
-            )
-          );
+          if (u) {
+            setPrivateMessages((prev) =>
+              prev.map((pm) =>
+                pm.fromId === u.id && pm.toId === myProfile.id ? { ...pm, read: true } : pm
+              )
+            );
+          }
         }}
         onSendPrivateMessage={(toId, payload) =>
           sendWs({ type: 'private:send', toId, ...payload })
@@ -776,6 +866,26 @@ export default function App() {
         onViewProfile={(u) => {
           setPrivateChatOpen(false);
           handleOpenProfileView(u, screen);
+        }}
+      />
+
+      <RewardsLuckModal
+        isOpen={rewardsModalOpen}
+        onClose={() => setRewardsModalOpen(false)}
+        initialTab={rewardsInitialTab}
+        currentUser={myProfile}
+        users={users}
+        ranks={ranks}
+        activeContest={activeContest}
+        contestWinners={contestWinners}
+        wheelResult={wheelResult}
+        onSpinWheel={() => sendWs({ type: 'rewards:spin_wheel' })}
+        onBuyItem={(itemKey) => sendWs({ type: 'rewards:buy_item', itemKey })}
+        onAnswerContest={(answer) => sendWs({ type: 'rewards:answer_contest', answer })}
+        onOpenAdminContests={() => {
+          setAdminInitialTab('contests');
+          setAdminTargetUserId(null);
+          setAdminModalOpen(true);
         }}
       />
 
@@ -795,6 +905,7 @@ export default function App() {
         ranks={ranks}
         rooms={rooms}
         activeRoom={activeRoom}
+        activeContest={activeContest}
         adminLogs={adminLogs}
         botSettings={botSettings}
         onBotsUpdated={(nextBots, botUsers) => {
@@ -817,11 +928,18 @@ export default function App() {
             setUsers((prev) => prev.map((x) => (x.id === u.id ? u : x)));
             if (u.id === myProfile.id) setMyProfile(u);
           }
+          if ('activeContest' in patch) {
+            setActiveContest(patch.activeContest ?? null);
+          }
           if (patch.clearRoomId && patch.clearRoomId === activeRoomId) {
             setMessages([]);
           }
         }}
         onSwitchRoom={(roomId) => sendWs({ type: 'chat:switch_room', roomId })}
+        onOpenRewardsModal={(tab = 'wheel') => {
+          setRewardsInitialTab(tab);
+          setRewardsModalOpen(true);
+        }}
       />
     </>
   );

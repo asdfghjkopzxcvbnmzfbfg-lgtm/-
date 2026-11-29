@@ -66,6 +66,14 @@ export interface UserProfile {
   notificationSetting: NotificationSetting;
   rankId: RankId;
   customBubbleColor?: string;
+  nameThemeId?: string;
+  nameFontId?: string;
+  nameFrameId?: string;
+  customTextColor?: string;
+  coins?: number;
+  unlockedItems?: string[];
+  lastLuckSpinAt?: number;
+  contestWins?: number;
   stars: number;
   starredBy: string[];
   photos: MediaItem[];
@@ -83,6 +91,7 @@ export interface UserProfile {
 
 export const SOCIAL_BOT_ID = 'bot-social-friend';
 export const ADMIN_BOT_ID = 'bot-admin-guardian';
+export const QUIZ_BOT_ID = 'bot-quiz-master';
 
 export interface BotSettings {
   socialBotEnabled: boolean;
@@ -91,6 +100,10 @@ export interface BotSettings {
   adminBotName: string;
   autoKickOnProfanity: boolean;
   socialReplyMode: 'always' | 'smart';
+  quizBotEnabled: boolean;
+  quizBotName: string;
+  quizIntervalSeconds: number;
+  quizPrizeCoins: number;
 }
 
 export interface ChatRoom {
@@ -171,6 +184,30 @@ export interface AdminLogEntry {
   createdAt: number;
 }
 
+export interface ActiveContest {
+  id: string;
+  roomId: string;
+  type: 'trivia' | 'raffle';
+  question: string;
+  answer?: string;
+  prizeCoins: number;
+  createdBy: string;
+  createdAt: number;
+}
+
+export interface ContestWinnerEntry {
+  id: string;
+  userId: string;
+  userName: string;
+  userAvatar?: string;
+  question: string;
+  answer: string;
+  prizeCoins: number;
+  starsGained: number;
+  totalWins: number;
+  createdAt: number;
+}
+
 export const DEFAULT_RANKS: RankConfig[] = [
   {
     id: 'member',
@@ -195,7 +232,7 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'عضو مميز',
     order: 2,
     enabled: true,
-    bubbleColor: '#1e3a5f',
+    bubbleColor: '#117ea1',
     textColor: '#ffffff',
     badgeColor: '#60a5fa',
     permissions: {
@@ -213,8 +250,8 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'عضو اداري',
     order: 3,
     enabled: true,
-    bubbleColor: '#164e63',
-    textColor: '#ffffff',
+    bubbleColor: '#e1eff6',
+    textColor: '#0284c7',
     badgeColor: '#22d3ee',
     permissions: {
       canKick: false,
@@ -231,8 +268,8 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'عضو ملكي',
     order: 4,
     enabled: true,
-    bubbleColor: '#4c1d95',
-    textColor: '#ffffff',
+    bubbleColor: '#f5d8dc',
+    textColor: '#c81e1e',
     badgeColor: '#c084fc',
     permissions: {
       canKick: false,
@@ -249,8 +286,8 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'عضو اسطوري',
     order: 5,
     enabled: true,
-    bubbleColor: '#78350f',
-    textColor: '#ffffff',
+    bubbleColor: '#ededed',
+    textColor: '#171717',
     badgeColor: '#fbbf24',
     permissions: {
       canKick: false,
@@ -267,7 +304,7 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'مشرف',
     order: 6,
     enabled: true,
-    bubbleColor: '#065f46',
+    bubbleColor: '#117ea1',
     textColor: '#ffffff',
     badgeColor: '#34d399',
     permissions: {
@@ -285,7 +322,7 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'مشرف اداري',
     order: 7,
     enabled: true,
-    bubbleColor: '#0f766e',
+    bubbleColor: '#262626',
     textColor: '#ffffff',
     badgeColor: '#2dd4bf',
     permissions: {
@@ -303,8 +340,8 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'مشرف عام',
     order: 8,
     enabled: true,
-    bubbleColor: '#15803d',
-    textColor: '#ffffff',
+    bubbleColor: '#e1eff6',
+    textColor: '#0284c7',
     badgeColor: '#4ade80',
     permissions: {
       canKick: true,
@@ -321,8 +358,8 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'مدير',
     order: 9,
     enabled: true,
-    bubbleColor: '#9a3412',
-    textColor: '#ffffff',
+    bubbleColor: '#f5d8dc',
+    textColor: '#c81e1e',
     badgeColor: '#fb923c',
     permissions: {
       canKick: true,
@@ -339,7 +376,7 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'مدير اداري',
     order: 10,
     enabled: true,
-    bubbleColor: '#991b1b',
+    bubbleColor: '#117ea1',
     textColor: '#ffffff',
     badgeColor: '#f87171',
     permissions: {
@@ -357,7 +394,7 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'مدير عام',
     order: 11,
     enabled: true,
-    bubbleColor: '#831843',
+    bubbleColor: '#262626',
     textColor: '#ffffff',
     badgeColor: '#f472b6',
     permissions: {
@@ -375,8 +412,8 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'صاحب دردشه',
     order: 12,
     enabled: true,
-    bubbleColor: '#713f12',
-    textColor: '#ffffff',
+    bubbleColor: '#f5d8dc',
+    textColor: '#c81e1e',
     badgeColor: '#facc15',
     permissions: {
       canKick: true,
@@ -393,8 +430,8 @@ export const DEFAULT_RANKS: RankConfig[] = [
     name: 'صاحب موقع',
     order: 13,
     enabled: true,
-    bubbleColor: '#ffffff',
-    textColor: '#000000',
+    bubbleColor: '#ededed',
+    textColor: '#171717',
     badgeColor: '#fde047',
     permissions: {
       canKick: true,
@@ -410,17 +447,10 @@ export const DEFAULT_RANKS: RankConfig[] = [
 
 export const BUBBLE_COLOR_PRESETS = [
   '#262626',
-  '#1e3a5f',
-  '#065f46',
-  '#4c1d95',
-  '#78350f',
-  '#991b1b',
-  '#831843',
-  '#0f766e',
-  '#374151',
-  '#1d4ed8',
-  '#b45309',
-  '#ffffff',
+  '#117ea1',
+  '#ededed',
+  '#e1eff6',
+  '#f5d8dc',
 ];
 
 export const COMMENT_SETTING_LABELS: Record<CommentSetting, string> = {

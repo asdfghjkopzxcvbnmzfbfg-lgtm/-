@@ -283,7 +283,7 @@
       "id": "96a38a16-191d-4276-bc86-ac84c54fbfd0",
       "name": "سيطره مصري",
       "status": "ممم",
-      "avatarUrl": "/uploads/98340d8e-ff45-483d-9175-04e6b669e5a2.jpg",
+      "avatarUrl": "/uploads/a8cbac59-6e8b-4b8b-890c-3fed64c361ed.jpg",
       "birthDate": "2026-11-28",
       "gender": "ذكر",
       "commentSetting": "all",
@@ -291,6 +291,14 @@
       "notificationSetting": "icon_only",
       "rankId": "site_owner",
       "customBubbleColor": "",
+      "nameThemeId": "classic",
+      "nameFontId": "cairo",
+      "nameFrameId": "none",
+      "customTextColor": "",
+      "coins": 250,
+      "unlockedItems": [],
+      "lastLuckSpinAt": 0,
+      "contestWins": 0,
       "stars": 1,
       "starredBy": [
         "96a38a16-191d-4276-bc86-ac84c54fbfd0"
@@ -310,7 +318,7 @@
       "muteReason": "",
       "isBanned": false,
       "createdAt": 1795869433293,
-      "lastSeen": 1795874555255
+      "lastSeen": 1795941861088
     },
     "bot-social-friend": {
       "id": "bot-social-friend",
@@ -324,6 +332,10 @@
       "notificationSetting": "none",
       "rankId": "legendary",
       "customBubbleColor": "#4c1d95",
+      "nameThemeId": "rose_diamond",
+      "nameFontId": "tajawal",
+      "nameFrameId": "sparkles",
+      "customTextColor": "",
       "stars": 0,
       "starredBy": [],
       "photos": [],
@@ -335,7 +347,7 @@
       "isBanned": false,
       "isBot": true,
       "createdAt": 1795874552385,
-      "lastSeen": 1795874555256
+      "lastSeen": 1795941861088
     },
     "bot-admin-guardian": {
       "id": "bot-admin-guardian",
@@ -349,6 +361,10 @@
       "notificationSetting": "none",
       "rankId": "chat_owner",
       "customBubbleColor": "#713f12",
+      "nameThemeId": "pharaoh_gold",
+      "nameFontId": "reem_kufi",
+      "nameFrameId": "royal_brackets",
+      "customTextColor": "",
       "stars": 0,
       "starredBy": [],
       "photos": [],
@@ -360,7 +376,36 @@
       "isBanned": false,
       "isBot": true,
       "createdAt": 1795874552385,
-      "lastSeen": 1795874555256
+      "lastSeen": 1795941861088
+    },
+    "bot-quiz-master": {
+      "id": "bot-quiz-master",
+      "name": "حكيم المسابقات ❓",
+      "status": "بوت الأسئلة والمسابقات — أجب صح لترتفع تقييماتك وتفوز بالكوينز 🏆",
+      "avatarUrl": "",
+      "birthDate": "",
+      "gender": "",
+      "commentSetting": "all",
+      "privateChatSetting": "deny",
+      "notificationSetting": "none",
+      "rankId": "royal",
+      "customBubbleColor": "#065f46",
+      "nameThemeId": "emerald_jewel",
+      "nameFontId": "amiri",
+      "nameFrameId": "crown_gold",
+      "customTextColor": "",
+      "stars": 0,
+      "starredBy": [],
+      "photos": [],
+      "videos": [],
+      "comments": [],
+      "isOnline": true,
+      "isMuted": false,
+      "muteReason": "",
+      "isBanned": false,
+      "isBot": true,
+      "createdAt": 1795941395524,
+      "lastSeen": 1795941861088
     }
   },
   "messages": {
@@ -394,12 +439,167 @@
         "text": "مم",
         "reactions": {},
         "createdAt": 1795874414459
+      },
+      {
+        "id": "226eaed9-f094-4357-82fe-0d11d78a52d2",
+        "roomId": "main-room",
+        "senderId": "bot-social-friend",
+        "senderName": "نور ✨",
+        "senderAvatar": "",
+        "senderRankId": "legendary",
+        "senderRankName": "عضو اسطوري",
+        "bubbleColor": "#4c1d95",
+        "textColor": "#ffffff",
+        "type": "text",
+        "text": "يا هلا والله بـ \"سيطرة مصري\"! نورت الروم يا غالي، اتفضل خد مكانك واعتبر المكان مكانك. ✨",
+        "reactions": {},
+        "createdAt": 1795941253122
+      },
+      {
+        "id": "c64fb7e7-bc81-4650-920d-1782fd71f01d",
+        "roomId": "main-room",
+        "senderId": "96a38a16-191d-4276-bc86-ac84c54fbfd0",
+        "senderName": "سيطره مصري",
+        "senderAvatar": "/uploads/a8cbac59-6e8b-4b8b-890c-3fed64c361ed.jpg",
+        "senderRankId": "site_owner",
+        "senderRankName": "صاحب موقع",
+        "bubbleColor": "#ffffff",
+        "textColor": "",
+        "type": "text",
+        "text": "ممم",
+        "reactions": {},
+        "createdAt": 1795941287712
+      },
+      {
+        "id": "ad654506-5c71-40f2-af37-8f0ee6229574",
+        "roomId": "main-room",
+        "senderId": "bot-social-friend",
+        "senderName": "نور ✨",
+        "senderAvatar": "",
+        "senderRankId": "legendary",
+        "senderRankName": "عضو اسطوري",
+        "bubbleColor": "#4c1d95",
+        "textColor": "#ffffff",
+        "type": "text",
+        "text": "يا عم \"سيطرة\"، مالك يا غالي؟ قلقتني عليك، في حاجة مضايقاك ولا إيه؟ 😅☕",
+        "replyTo": {
+          "id": "c64fb7e7-bc81-4650-920d-1782fd71f01d",
+          "senderName": "سيطره مصري",
+          "text": "ممم"
+        },
+        "reactions": {},
+        "createdAt": 1795941289227
+      },
+      {
+        "id": "e6f7ac1d-7a0b-4a59-8ac2-be93fa358fd1",
+        "roomId": "main-room",
+        "senderId": "bot-quiz-master",
+        "senderName": "حكيم المسابقات ❓",
+        "senderAvatar": "",
+        "senderRankId": "royal",
+        "senderRankName": "عضو ملكي",
+        "bubbleColor": "#065f46",
+        "textColor": "#ffffff",
+        "type": "text",
+        "text": "❓ سؤال جديد من حكيم المسابقات ❓ (الجائزة: 100 كوينز 🪙 + ⭐ تقييم): ما هي عاصمة مصر؟ — اكتب الإجابة في الشات الآن!",
+        "reactions": {},
+        "createdAt": 1795941655262
+      },
+      {
+        "id": "e566e166-a21a-4ac2-93a0-e845c720b3d4",
+        "roomId": "main-room",
+        "senderId": "bot-social-friend",
+        "senderName": "نور ✨",
+        "senderAvatar": "",
+        "senderRankId": "legendary",
+        "senderRankName": "عضو اسطوري",
+        "bubbleColor": "#4c1d95",
+        "textColor": "#ffffff",
+        "type": "text",
+        "text": "أهلاً أهلاً يا \"سيطرة مصري\"! نورت الروم يا غالي، اتفضل ادخل وسطنا الأجواء هنا ولا أروع! ✨😊",
+        "reactions": {},
+        "createdAt": 1795941659108
+      },
+      {
+        "id": "787ddfbb-aaf9-4889-a5cb-94775650c0c4",
+        "roomId": "main-room",
+        "senderId": "96a38a16-191d-4276-bc86-ac84c54fbfd0",
+        "senderName": "سيطره مصري",
+        "senderAvatar": "/uploads/a8cbac59-6e8b-4b8b-890c-3fed64c361ed.jpg",
+        "senderRankId": "site_owner",
+        "senderRankName": "صاحب موقع",
+        "bubbleColor": "#ffffff",
+        "textColor": "",
+        "type": "text",
+        "text": "مم",
+        "reactions": {},
+        "createdAt": 1795941787640
+      },
+      {
+        "id": "659c7b72-743d-4e45-a5eb-c8ed6174502b",
+        "roomId": "main-room",
+        "senderId": "bot-social-friend",
+        "senderName": "نور ✨",
+        "senderAvatar": "",
+        "senderRankId": "legendary",
+        "senderRankName": "عضو اسطوري",
+        "bubbleColor": "#4c1d95",
+        "textColor": "#ffffff",
+        "type": "text",
+        "text": "يا عم \"سيطرة\" قولتلي \"مم\" كتير، قولي بس فيه إيه شاغل بالك؟ ومين فينا هيجاوب على سؤال حكيم المسابقات ده؟ 😂✨",
+        "replyTo": {
+          "id": "787ddfbb-aaf9-4889-a5cb-94775650c0c4",
+          "senderName": "سيطره مصري",
+          "text": "مم"
+        },
+        "reactions": {},
+        "createdAt": 1795941792533
       }
     ],
     "vip-lounge": []
   },
   "privateMessages": [],
   "adminLogs": [
+    {
+      "id": "68cf345f-c481-4a51-b6e7-cb59552fdc4a",
+      "action": "منح كوينز",
+      "actorName": "سيطره مصري (صاحب موقع)",
+      "targetName": "+500 كوينز (الرصيد: 1150)",
+      "details": "نور ✨",
+      "createdAt": 1795941326979
+    },
+    {
+      "id": "68f69868-9e4e-4416-b9d2-110e9b5ca830",
+      "action": "منح كوينز",
+      "actorName": "سيطره مصري (صاحب موقع)",
+      "targetName": "+100 كوينز (الرصيد: 650)",
+      "details": "نور ✨",
+      "createdAt": 1795941324692
+    },
+    {
+      "id": "42a9aa41-0291-4ef0-a756-7219eb29b0b0",
+      "action": "منح كوينز",
+      "actorName": "سيطره مصري (صاحب موقع)",
+      "targetName": "+100 كوينز (الرصيد: 550)",
+      "details": "نور ✨",
+      "createdAt": 1795941323260
+    },
+    {
+      "id": "026d8e5d-3ff6-40fc-8e45-b7d30ee133ce",
+      "action": "منح كوينز",
+      "actorName": "سيطره مصري (صاحب موقع)",
+      "targetName": "+100 كوينز (الرصيد: 450)",
+      "details": "نور ✨",
+      "createdAt": 1795941321912
+    },
+    {
+      "id": "a9d52ffa-1115-4a43-8ab6-762f39a12831",
+      "action": "منح كوينز",
+      "actorName": "سيطره مصري (صاحب موقع)",
+      "targetName": "+100 كوينز (الرصيد: 350)",
+      "details": "نور ✨",
+      "createdAt": 1795941320082
+    },
     {
       "id": "7240f628-815a-4fe9-9f19-f1560a3f4740",
       "action": "مسح رسائل الروم",
@@ -443,6 +643,23 @@
     "adminBotEnabled": true,
     "adminBotName": "حورس الحارس 🛡️",
     "autoKickOnProfanity": true,
-    "socialReplyMode": "smart"
-  }
+    "socialReplyMode": "smart",
+    "quizBotEnabled": true,
+    "quizBotName": "حكيم المسابقات ❓",
+    "quizIntervalSeconds": 90,
+    "quizPrizeCoins": 100
+  },
+  "activeContests": {
+    "main-room": {
+      "id": "1591386a-49dd-48f0-aa03-de9eae284cdc",
+      "roomId": "main-room",
+      "type": "trivia",
+      "question": "ما هي عاصمة مصر؟",
+      "answer": "القاهرة",
+      "prizeCoins": 100,
+      "createdBy": "حكيم المسابقات ❓",
+      "createdAt": 1795941655262
+    }
+  },
+  "contestWinners": []
 }

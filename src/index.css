@@ -206,11 +206,28 @@
   animation: html5Clap 0.8s ease-in-out infinite;
 }
 
+@keyframes nameGradientFlow {
+  0% { background-position: 0% 50%; }
+  50% { background-position: 100% 50%; }
+  100% { background-position: 0% 50%; }
+}
+
+.name-theme-gradient {
+  display: inline-block;
+  background-size: 240% 240%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: nameGradientFlow 4.5s ease infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-bubble-expand,
   .animate-bubble-expand-own,
   .animate-word-pop,
   .colorful-bubble-bg,
+  .name-theme-gradient,
   .html5-anim-heart,
   .html5-anim-bounce,
   .html5-anim-float,

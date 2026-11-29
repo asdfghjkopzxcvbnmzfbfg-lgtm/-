@@ -4,16 +4,18 @@ import express from 'express';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import {
   ADMIN_BOT_ID,
   DEFAULT_RANKS,
+  QUIZ_BOT_ID,
   SOCIAL_BOT_ID,
+  type ActiveContest,
   type AdminLogEntry,
   type BotSettings,
   type ChatMessage,
   type ChatRoom,
+  type ContestWinnerEntry,
   type PrivateMessage,
   type RankConfig,
   type RankId,
@@ -21,16 +23,26 @@ import {
   type UserProfile,
 } from './src/types.ts';
 import {
+  CONTEST_QUESTION_BANK,
+  INITIAL_USER_COINS,
+  LUCK_WHEEL_SEGMENTS,
+  WHEEL_COOLDOWN_MS,
+  getItemPrice,
+  isItemUnlocked,
+  normalizeArabicAnswer,
+} from './src/constants/rewardsCatalog.ts';
+import {
   checkInstantProfanity,
   formatGeminiError,
   generateHumanBotReply,
   moderateMessageWithGemini,
   parseAdminBotCommandWithGemini,
 } from './geminiBots.ts';
+import { buildChatProjectZip } from './zipExport.ts';
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads');
 const STATE_FILE = path.resolve(DATA_DIR, 'chat-state.json');
@@ -48,6 +60,8 @@ interface PersistedState {
   privateMessages: PrivateMessage[];
   adminLogs: AdminLogEntry[];
   botSettings: BotSettings;
+  activeContests: Record<string, ActiveContest>;
+  contestWinners: ContestWinnerEntry[];
 }
 
 function createDefaultBotSettings(): BotSettings {
@@ -58,6 +72,10 @@ function createDefaultBotSettings(): BotSettings {
     adminBotName: 'حورس الحارس 🛡️',
     autoKickOnProfanity: true,
     socialReplyMode: 'smart',
+    quizBotEnabled: true,
+    quizBotName: 'حكيم المسابقات ❓',
+    quizIntervalSeconds: 90,
+    quizPrizeCoins: 100,
   };
 }
 
@@ -142,6 +160,8 @@ function loadState(): PersistedState {
           ...createDefaultBotSettings(),
           ...(parsed.botSettings || {}),
         },
+        activeContests: parsed.activeContests || {},
+        contestWinners: Array.isArray(parsed.contestWinners) ? parsed.contestWinners : [],
       };
     } catch {
       // Fall through to default state
@@ -156,6 +176,8 @@ function loadState(): PersistedState {
     privateMessages: [],
     adminLogs: [],
     botSettings: createDefaultBotSettings(),
+    activeContests: {},
+    contestWinners: [],
   };
 }
 
@@ -192,6 +214,10 @@ function ensureBotUsers() {
     notificationSetting: 'none',
     rankId: state.ranks.some((r) => r.id === 'legendary' && r.enabled) ? 'legendary' : 'member',
     customBubbleColor: prevSocial?.customBubbleColor || '#4c1d95',
+    nameThemeId: prevSocial?.nameThemeId || 'rose_diamond',
+    nameFontId: prevSocial?.nameFontId || 'tajawal',
+    nameFrameId: prevSocial?.nameFrameId || 'sparkles',
+    customTextColor: prevSocial?.customTextColor || '',
     stars: prevSocial?.stars || 0,
     starredBy: prevSocial?.starredBy || [],
     photos: prevSocial?.photos || [],
@@ -219,6 +245,10 @@ function ensureBotUsers() {
     notificationSetting: 'none',
     rankId: 'chat_owner',
     customBubbleColor: prevAdmin?.customBubbleColor || '#713f12',
+    nameThemeId: prevAdmin?.nameThemeId || 'pharaoh_gold',
+    nameFontId: prevAdmin?.nameFontId || 'reem_kufi',
+    nameFrameId: prevAdmin?.nameFrameId || 'royal_brackets',
+    customTextColor: prevAdmin?.customTextColor || '',
     stars: prevAdmin?.stars || 0,
     starredBy: prevAdmin?.starredBy || [],
     photos: prevAdmin?.photos || [],
@@ -230,6 +260,37 @@ function ensureBotUsers() {
     isBanned: false,
     isBot: true,
     createdAt: prevAdmin?.createdAt || now,
+    lastSeen: now,
+  };
+
+  const prevQuiz = state.users[QUIZ_BOT_ID];
+  state.users[QUIZ_BOT_ID] = {
+    id: QUIZ_BOT_ID,
+    name: sanitizeText(state.botSettings.quizBotName, 40) || 'حكيم المسابقات ❓',
+    status: 'بوت الأسئلة والمسابقات — أجب صح لترتفع تقييماتك وتفوز بالكوينز 🏆',
+    avatarUrl: prevQuiz?.avatarUrl || '',
+    birthDate: '',
+    gender: '',
+    commentSetting: 'all',
+    privateChatSetting: 'deny',
+    notificationSetting: 'none',
+    rankId: state.ranks.some((r) => r.id === 'royal' && r.enabled) ? 'royal' : 'member',
+    customBubbleColor: prevQuiz?.customBubbleColor || '#065f46',
+    nameThemeId: prevQuiz?.nameThemeId || 'emerald_jewel',
+    nameFontId: prevQuiz?.nameFontId || 'amiri',
+    nameFrameId: prevQuiz?.nameFrameId || 'crown_gold',
+    customTextColor: prevQuiz?.customTextColor || '',
+    stars: prevQuiz?.stars || 0,
+    starredBy: prevQuiz?.starredBy || [],
+    photos: prevQuiz?.photos || [],
+    videos: prevQuiz?.videos || [],
+    comments: prevQuiz?.comments || [],
+    isOnline: state.botSettings.quizBotEnabled,
+    isMuted: false,
+    muteReason: '',
+    isBanned: false,
+    isBot: true,
+    createdAt: prevQuiz?.createdAt || now,
     lastSeen: now,
   };
 }
@@ -442,6 +503,122 @@ function sendBotRoomMessage(
   scheduleSave();
 }
 
+const lastQuizAskedAtByRoom = new Map<string, number>();
+const lastQuizQuestionIdxByRoom = new Map<string, number>();
+
+function askQuestionFromQuizBot(roomId: string): ActiveContest | null {
+  if (!state.rooms.some((r) => r.id === roomId)) return null;
+  if (CONTEST_QUESTION_BANK.length === 0) return null;
+  const prevIdx = lastQuizQuestionIdxByRoom.get(roomId) ?? -1;
+  let nextIdx = Math.floor(Math.random() * CONTEST_QUESTION_BANK.length);
+  if (CONTEST_QUESTION_BANK.length > 1 && nextIdx === prevIdx) {
+    nextIdx = (nextIdx + 1) % CONTEST_QUESTION_BANK.length;
+  }
+  lastQuizQuestionIdxByRoom.set(roomId, nextIdx);
+  lastQuizAskedAtByRoom.set(roomId, Date.now());
+
+  const chosen = CONTEST_QUESTION_BANK[nextIdx];
+  const quizBot = state.users[QUIZ_BOT_ID];
+  const botName = quizBot?.name || state.botSettings.quizBotName || 'حكيم المسابقات ❓';
+  const prize = Math.min(Math.max(Number(state.botSettings.quizPrizeCoins) || chosen.prizeCoins, 10), 10000);
+
+  const contest: ActiveContest = {
+    id: crypto.randomUUID(),
+    roomId,
+    type: 'trivia',
+    question: chosen.question,
+    answer: chosen.answer,
+    prizeCoins: prize,
+    createdBy: botName,
+    createdAt: Date.now(),
+  };
+  state.activeContests[roomId] = contest;
+
+  const publicContest: ActiveContest = {
+    id: contest.id,
+    roomId: contest.roomId,
+    type: contest.type,
+    question: contest.question,
+    prizeCoins: contest.prizeCoins,
+    createdBy: contest.createdBy,
+    createdAt: contest.createdAt,
+  };
+
+  broadcastRoom(roomId, {
+    type: 'contest:updated',
+    roomId,
+    contest: publicContest,
+    contestWinners: state.contestWinners,
+  });
+
+  sendBotRoomMessage(
+    QUIZ_BOT_ID,
+    roomId,
+    `❓ سؤال جديد من ${botName} (الجائزة: ${prize} كوينز 🪙 + ⭐ تقييم): ${chosen.question} — اكتب الإجابة في الشات الآن!`
+  );
+  scheduleSave();
+  return publicContest;
+}
+
+function awardContestWin(winnerUser: UserProfile, roomId: string, contest: ActiveContest) {
+  delete state.activeContests[roomId];
+  lastQuizAskedAtByRoom.set(roomId, Date.now());
+
+  winnerUser.coins =
+    (typeof winnerUser.coins === 'number' ? winnerUser.coins : INITIAL_USER_COINS) +
+    contest.prizeCoins;
+  winnerUser.contestWins = (winnerUser.contestWins || 0) + 1;
+  winnerUser.stars = (winnerUser.starredBy?.length || 0) + winnerUser.contestWins;
+
+  const entry: ContestWinnerEntry = {
+    id: crypto.randomUUID(),
+    userId: winnerUser.id,
+    userName: winnerUser.name,
+    userAvatar: winnerUser.avatarUrl,
+    question: contest.question,
+    answer: contest.answer || '',
+    prizeCoins: contest.prizeCoins,
+    starsGained: 1,
+    totalWins: winnerUser.contestWins,
+    createdAt: Date.now(),
+  };
+  state.contestWinners = [entry, ...state.contestWinners].slice(0, 60);
+
+  broadcastAll({ type: 'user:updated', user: winnerUser });
+  broadcastRoom(roomId, {
+    type: 'contest:updated',
+    roomId,
+    contest: null,
+    winner: { name: winnerUser.name, prizeCoins: contest.prizeCoins, starsGained: 1 },
+    contestWinners: state.contestWinners,
+  });
+
+  const celebration = `🏆 أحسنت يا ${winnerUser.name}! الإجابة صحيحة ("${contest.answer || contest.question}") — ربحت ${contest.prizeCoins} كوينز 🪙 + ارتفع تقييمك (+1 ⭐ ليصبح ${winnerUser.stars}) وسُجّلت في قائمة المسابقات!`;
+  if (state.users[QUIZ_BOT_ID] && state.botSettings.quizBotEnabled) {
+    sendBotRoomMessage(QUIZ_BOT_ID, roomId, celebration);
+  } else {
+    const winMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      roomId,
+      senderId: 'system',
+      senderName: '🏆 فائز المسابقة',
+      senderAvatar: '',
+      senderRankId: 'site_owner',
+      senderRankName: 'الجوائز والمسابقات',
+      bubbleColor: '#78350f',
+      textColor: '#fde047',
+      type: 'system',
+      text: celebration,
+      reactions: {},
+      createdAt: Date.now(),
+    };
+    if (!state.messages[roomId]) state.messages[roomId] = [];
+    state.messages[roomId].push(winMsg);
+    broadcastRoom(roomId, { type: 'chat:message', message: winMsg });
+  }
+  scheduleSave();
+}
+
 function executeBotKick(
   target: UserProfile,
   roomId: string,
@@ -609,6 +786,7 @@ async function startServer() {
         messages: [],
         users: Object.values(state.users),
         botSettings: state.botSettings,
+        contestWinners: state.contestWinners,
       });
       return;
     }
@@ -618,6 +796,7 @@ async function startServer() {
       messages: state.messages[room.id] || [],
       users: Object.values(state.users),
       botSettings: state.botSettings,
+      contestWinners: state.contestWinners,
     });
   });
 
@@ -701,18 +880,100 @@ async function startServer() {
         botSettings.socialReplyMode === 'always' || botSettings.socialReplyMode === 'smart'
           ? botSettings.socialReplyMode
           : state.botSettings.socialReplyMode,
+      quizBotEnabled:
+        typeof botSettings.quizBotEnabled === 'boolean'
+          ? botSettings.quizBotEnabled
+          : state.botSettings.quizBotEnabled,
+      quizBotName:
+        typeof botSettings.quizBotName === 'string' && botSettings.quizBotName.trim()
+          ? sanitizeText(botSettings.quizBotName, 40)
+          : state.botSettings.quizBotName,
+      quizIntervalSeconds:
+        typeof botSettings.quizIntervalSeconds === 'number'
+          ? Math.min(Math.max(Math.round(botSettings.quizIntervalSeconds), 20), 600)
+          : state.botSettings.quizIntervalSeconds,
+      quizPrizeCoins:
+        typeof botSettings.quizPrizeCoins === 'number'
+          ? Math.min(Math.max(Math.round(botSettings.quizPrizeCoins), 10), 5000)
+          : state.botSettings.quizPrizeCoins,
     };
     ensureBotUsers();
     broadcastAll({ type: 'bots:updated', botSettings: state.botSettings });
     broadcastAll({ type: 'user:updated', user: state.users[SOCIAL_BOT_ID] });
     broadcastAll({ type: 'user:updated', user: state.users[ADMIN_BOT_ID] });
-    addAdminLog('تحديث إعدادات البوتات', auth.actorName, 'تم تعديل إعدادات بوت الدردشة وبوت الإدارة');
+    broadcastAll({ type: 'user:updated', user: state.users[QUIZ_BOT_ID] });
+    addAdminLog('تحديث إعدادات البوتات', auth.actorName, 'تم تعديل إعدادات بوت الدردشة وبوت الإدارة وبوت الأسئلة');
     scheduleSave();
     res.json({
       ok: true,
       botSettings: state.botSettings,
-      users: [state.users[SOCIAL_BOT_ID], state.users[ADMIN_BOT_ID]],
+      users: [state.users[SOCIAL_BOT_ID], state.users[ADMIN_BOT_ID], state.users[QUIZ_BOT_ID]],
     });
+  });
+
+  // Admin: Ask immediate question from Question Bot
+  app.post('/api/admin/quiz-bot/ask', (req, res) => {
+    const { roomId, actorUserId } = req.body as { roomId?: string; actorUserId?: string };
+    const auth = checkActorPermission(req.headers.authorization, actorUserId, 'canPinMessages');
+    if (!auth.allowed) {
+      res.status(403).json({ error: 'ليست لديك صلاحية تشغيل سؤال البوت' });
+      return;
+    }
+    const targetRoomId = state.rooms.some((r) => r.id === roomId) ? roomId! : 'main-room';
+    const contest = askQuestionFromQuizBot(targetRoomId);
+    if (!contest) {
+      res.status(400).json({ error: 'تعذر طرح سؤال حالياً' });
+      return;
+    }
+    addAdminLog('سؤال فوري (بوت الأسئلة)', auth.actorName, contest.question, `الجائزة: ${contest.prizeCoins} كوينز`);
+    res.json({ ok: true, contest });
+  });
+
+  // Admin: Download complete runnable chat project package (.zip)
+  app.post('/api/admin/download-project', (req, res) => {
+    const { actorUserId } = req.body as { actorUserId?: string };
+    const auth = checkActorPermission(req.headers.authorization, actorUserId, 'canManageRooms');
+    if (!auth.allowed) {
+      res.status(403).json({ error: 'ليست لديك صلاحية تنزيل ملفات الشات' });
+      return;
+    }
+    try {
+      const zipBuf = buildChatProjectZip(process.cwd());
+      addAdminLog('تنزيل ملف الشات الكامل', auth.actorName, 'تم تصدير حزمة المشروع الكاملة (.zip)');
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="pharaoh-queens-chat-full.zip"');
+      res.setHeader('Content-Length', String(zipBuf.length));
+      res.send(zipBuf);
+    } catch (err) {
+      console.error('Failed to build project zip:', err);
+      res.status(500).json({ error: 'تعذر تجهيز ملف الشات للتنزيل' });
+    }
+  });
+
+  // Admin: Download full chat data backup (.json)
+  app.post('/api/admin/download-backup', (req, res) => {
+    const { actorUserId } = req.body as { actorUserId?: string };
+    const auth = checkActorPermission(req.headers.authorization, actorUserId, 'canManageRooms');
+    if (!auth.allowed) {
+      res.status(403).json({ error: 'ليست لديك صلاحية تنزيل النسخة الاحتياطية' });
+      return;
+    }
+    const backup = {
+      exportedAt: new Date().toISOString(),
+      rooms: state.rooms.map(sanitizeRoomForClient),
+      ranks: state.ranks,
+      botSettings: state.botSettings,
+      users: state.users,
+      messages: state.messages,
+      privateMessages: state.privateMessages,
+      adminLogs: state.adminLogs,
+    };
+    const jsonBuf = Buffer.from(JSON.stringify(backup, null, 2), 'utf-8');
+    addAdminLog('تنزيل نسخة احتياطية', auth.actorName, 'تم تصدير بيانات الغرف والرسائل والأعضاء');
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="pharaoh-queens-chat-backup.json"');
+    res.setHeader('Content-Length', String(jsonBuf.length));
+    res.send(jsonBuf);
   });
 
   // Admin: Change passcode
@@ -1080,6 +1341,198 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // Admin: Grant or Deduct Coins
+  app.post('/api/admin/coins', (req, res) => {
+    const { targetUserId, actorUserId, delta } = req.body as {
+      targetUserId?: string;
+      actorUserId?: string;
+      delta?: number;
+    };
+    const auth = checkActorPermission(req.headers.authorization, actorUserId, 'canManageRanks');
+    if (!auth.allowed) {
+      res.status(403).json({ error: 'ليست لديك صلاحية تعديل الكوينزات' });
+      return;
+    }
+    const target = targetUserId ? state.users[targetUserId] : undefined;
+    if (!target) {
+      res.status(404).json({ error: 'العضو غير موجود' });
+      return;
+    }
+    const amount = Math.round(Number(delta) || 0);
+    if (amount === 0 || Math.abs(amount) > 100000) {
+      res.status(400).json({ error: 'قيمة الكوينز غير صالحة' });
+      return;
+    }
+    const currentCoins = typeof target.coins === 'number' ? target.coins : INITIAL_USER_COINS;
+    target.coins = Math.max(0, currentCoins + amount);
+    broadcastAll({ type: 'user:updated', user: target });
+    addAdminLog(
+      amount > 0 ? 'منح كوينز' : 'خصم كوينز',
+      auth.actorName,
+      target.name,
+      `${amount > 0 ? `+${amount}` : amount} كوينز (الرصيد: ${target.coins})`
+    );
+    scheduleSave();
+    res.json({ ok: true, user: target });
+  });
+
+  // Admin: Start Live Room Contest
+  app.post('/api/admin/contest/start', (req, res) => {
+    const { roomId, question, answer, prizeCoins, actorUserId } = req.body as {
+      roomId?: string;
+      question?: string;
+      answer?: string;
+      prizeCoins?: number;
+      actorUserId?: string;
+    };
+    const auth = checkActorPermission(req.headers.authorization, actorUserId, 'canPinMessages');
+    if (!auth.allowed) {
+      res.status(403).json({ error: 'ليست لديك صلاحية إطلاق المسابقات' });
+      return;
+    }
+    const targetRoomId = state.rooms.some((r) => r.id === roomId) ? roomId! : 'main-room';
+    const cleanQ = sanitizeText(question, 220);
+    const cleanA = sanitizeText(answer, 100);
+    const prize = Math.min(Math.max(Math.round(Number(prizeCoins) || 100), 10), 10000);
+    if (!cleanQ || !cleanA) {
+      res.status(400).json({ error: 'يرجى كتابة السؤال والإجابة الصحيحة' });
+      return;
+    }
+    const contest: ActiveContest = {
+      id: crypto.randomUUID(),
+      roomId: targetRoomId,
+      type: 'trivia',
+      question: cleanQ,
+      answer: cleanA,
+      prizeCoins: prize,
+      createdBy: auth.actorName,
+      createdAt: Date.now(),
+    };
+    state.activeContests[targetRoomId] = contest;
+    const publicContest: ActiveContest = {
+      id: contest.id,
+      roomId: contest.roomId,
+      type: contest.type,
+      question: contest.question,
+      prizeCoins: contest.prizeCoins,
+      createdBy: contest.createdBy,
+      createdAt: contest.createdAt,
+    };
+    broadcastRoom(targetRoomId, {
+      type: 'contest:updated',
+      roomId: targetRoomId,
+      contest: publicContest,
+    });
+    const sysMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      roomId: targetRoomId,
+      senderId: 'system',
+      senderName: '🏆 مسابقة الروم',
+      senderAvatar: '',
+      senderRankId: 'site_owner',
+      senderRankName: 'الجوائز والمسابقات',
+      bubbleColor: '#78350f',
+      textColor: '#fde047',
+      type: 'system',
+      text: `🏆 مسابقة جديدة من ${auth.actorName} (الجائزة: ${prize} كوينز 🪙): "${cleanQ}" — اكتب الإجابة في الشات الآن!`,
+      reactions: {},
+      createdAt: Date.now(),
+    };
+    if (!state.messages[targetRoomId]) state.messages[targetRoomId] = [];
+    state.messages[targetRoomId].push(sysMsg);
+    broadcastRoom(targetRoomId, { type: 'chat:message', message: sysMsg });
+    addAdminLog('إطلاق مسابقة', auth.actorName, cleanQ, `الجائزة: ${prize} كوينز`);
+    scheduleSave();
+    res.json({ ok: true, contest: publicContest });
+  });
+
+  // Admin: Instant Random Raffle Winner
+  app.post('/api/admin/contest/raffle', (req, res) => {
+    const { roomId, prizeCoins, actorUserId } = req.body as {
+      roomId?: string;
+      prizeCoins?: number;
+      actorUserId?: string;
+    };
+    const auth = checkActorPermission(req.headers.authorization, actorUserId, 'canPinMessages');
+    if (!auth.allowed) {
+      res.status(403).json({ error: 'ليست لديك صلاحية إجراء السحب' });
+      return;
+    }
+    const targetRoomId = state.rooms.some((r) => r.id === roomId) ? roomId! : 'main-room';
+    const prize = Math.min(Math.max(Math.round(Number(prizeCoins) || 150), 10), 10000);
+    const roomOnlineIds = new Set(
+      Array.from(clients)
+        .filter((c) => c.roomId === targetRoomId && c.userId)
+        .map((c) => c.userId!)
+    );
+    let candidates = Object.values(state.users).filter(
+      (u) => !u.isBot && !u.isBanned && roomOnlineIds.has(u.id)
+    );
+    if (candidates.length === 0) {
+      candidates = Object.values(state.users).filter((u) => !u.isBot && !u.isBanned && u.isOnline);
+    }
+    if (candidates.length === 0) {
+      res.status(400).json({ error: 'لا يوجد أعضاء متصلون حالياً لإجراء السحب' });
+      return;
+    }
+    const winner = candidates[Math.floor(Math.random() * candidates.length)];
+    winner.coins = (typeof winner.coins === 'number' ? winner.coins : INITIAL_USER_COINS) + prize;
+    broadcastAll({ type: 'user:updated', user: winner });
+    const sysMsg: ChatMessage = {
+      id: crypto.randomUUID(),
+      roomId: targetRoomId,
+      senderId: 'system',
+      senderName: '🎁 سحب الحظ الملكي',
+      senderAvatar: '',
+      senderRankId: 'site_owner',
+      senderRankName: 'الجوائز والحظ',
+      bubbleColor: '#78350f',
+      textColor: '#fde047',
+      type: 'system',
+      text: `🎁 ألف مبروك لـ ${winner.name}! فاز في السحب العشوائي بـ ${prize} كوينز 🪙`,
+      reactions: {},
+      createdAt: Date.now(),
+    };
+    if (!state.messages[targetRoomId]) state.messages[targetRoomId] = [];
+    state.messages[targetRoomId].push(sysMsg);
+    broadcastRoom(targetRoomId, { type: 'chat:message', message: sysMsg });
+    broadcastRoom(targetRoomId, {
+      type: 'contest:updated',
+      roomId: targetRoomId,
+      contest: state.activeContests[targetRoomId]
+        ? {
+            id: state.activeContests[targetRoomId].id,
+            roomId: state.activeContests[targetRoomId].roomId,
+            type: state.activeContests[targetRoomId].type,
+            question: state.activeContests[targetRoomId].question,
+            prizeCoins: state.activeContests[targetRoomId].prizeCoins,
+            createdBy: state.activeContests[targetRoomId].createdBy,
+            createdAt: state.activeContests[targetRoomId].createdAt,
+          }
+        : null,
+      winner: { name: winner.name, prizeCoins: prize },
+    });
+    addAdminLog('سحب عشوائي', auth.actorName, winner.name, `فاز بـ ${prize} كوينز`);
+    scheduleSave();
+    res.json({ ok: true, winnerName: winner.name, prizeCoins: prize });
+  });
+
+  // Admin: Stop Active Contest
+  app.post('/api/admin/contest/stop', (req, res) => {
+    const { roomId, actorUserId } = req.body as { roomId?: string; actorUserId?: string };
+    const auth = checkActorPermission(req.headers.authorization, actorUserId, 'canPinMessages');
+    if (!auth.allowed) {
+      res.status(403).json({ error: 'ليست لديك صلاحية إنهاء المسابقة' });
+      return;
+    }
+    const targetRoomId = roomId || 'main-room';
+    delete state.activeContests[targetRoomId];
+    broadcastRoom(targetRoomId, { type: 'contest:updated', roomId: targetRoomId, contest: null });
+    addAdminLog('إنهاء المسابقة', auth.actorName, targetRoomId);
+    scheduleSave();
+    res.json({ ok: true });
+  });
+
   const server = http.createServer(app);
 
   // Vite or Static Frontend
@@ -1090,6 +1543,7 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   } else {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
@@ -1160,7 +1614,52 @@ async function startServer() {
               ? profileInput.notificationSetting
               : 'icon_only',
           rankId: existing?.rankId || 'member',
-          customBubbleColor: existing?.customBubbleColor || '',
+          customBubbleColor:
+            typeof profileInput.customBubbleColor === 'string' &&
+            /^#[0-9a-fA-F]{6}$/.test(profileInput.customBubbleColor)
+              ? profileInput.customBubbleColor
+              : existing?.customBubbleColor || '',
+          nameThemeId:
+            typeof profileInput.nameThemeId === 'string' &&
+            profileInput.nameThemeId.trim() &&
+            isItemUnlocked(
+              { unlockedItems: existing?.unlockedItems || [] },
+              `theme:${sanitizeText(profileInput.nameThemeId, 32)}`
+            )
+              ? sanitizeText(profileInput.nameThemeId, 32)
+              : existing?.nameThemeId || 'classic',
+          nameFontId:
+            typeof profileInput.nameFontId === 'string' &&
+            profileInput.nameFontId.trim() &&
+            isItemUnlocked(
+              { unlockedItems: existing?.unlockedItems || [] },
+              `font:${sanitizeText(profileInput.nameFontId, 32)}`
+            )
+              ? sanitizeText(profileInput.nameFontId, 32)
+              : existing?.nameFontId || 'cairo',
+          nameFrameId:
+            typeof profileInput.nameFrameId === 'string' &&
+            profileInput.nameFrameId.trim() &&
+            isItemUnlocked(
+              { unlockedItems: existing?.unlockedItems || [] },
+              `frame:${sanitizeText(profileInput.nameFrameId, 32)}`
+            )
+              ? sanitizeText(profileInput.nameFrameId, 32)
+              : existing?.nameFrameId || 'none',
+          customTextColor:
+            typeof profileInput.customTextColor === 'string' &&
+            (/^#[0-9a-fA-F]{6}$/.test(profileInput.customTextColor) ||
+              /^grad:[a-z0-9_]{1,20}$/.test(profileInput.customTextColor)) &&
+            isItemUnlocked(
+              { unlockedItems: existing?.unlockedItems || [] },
+              `text:${profileInput.customTextColor}`
+            )
+              ? profileInput.customTextColor
+              : existing?.customTextColor || '',
+          coins: typeof existing?.coins === 'number' ? existing.coins : INITIAL_USER_COINS,
+          unlockedItems: Array.isArray(existing?.unlockedItems) ? existing.unlockedItems : [],
+          lastLuckSpinAt: existing?.lastLuckSpinAt || 0,
+          contestWins: existing?.contestWins || 0,
           stars: existing?.stars || 0,
           starredBy: existing?.starredBy || [],
           photos: existing?.photos || [],
@@ -1184,6 +1683,18 @@ async function startServer() {
         const myPrivate = state.privateMessages.filter(
           (pm) => pm.fromId === user.id || pm.toId === user.id
         );
+        const roomContest = state.activeContests[session.roomId];
+        const publicContest = roomContest
+          ? {
+              id: roomContest.id,
+              roomId: roomContest.roomId,
+              type: roomContest.type,
+              question: roomContest.question,
+              prizeCoins: roomContest.prizeCoins,
+              createdBy: roomContest.createdBy,
+              createdAt: roomContest.createdAt,
+            }
+          : null;
 
         sendToWs(ws, {
           type: 'init:state',
@@ -1195,6 +1706,8 @@ async function startServer() {
           messages: state.messages[session.roomId] || [],
           privateMessages: myPrivate,
           botSettings: state.botSettings,
+          activeContest: publicContest,
+          contestWinners: state.contestWinners,
         });
 
         broadcastAll({ type: 'user:updated', user });
@@ -1275,9 +1788,40 @@ async function startServer() {
           currentUser.notificationSetting = patch.notificationSetting;
         }
         if (typeof patch.customBubbleColor === 'string') {
-          currentUser.customBubbleColor = /^#[0-9a-fA-F]{6}$/.test(patch.customBubbleColor)
+          const nextBubble = /^#[0-9a-fA-F]{6}$/.test(patch.customBubbleColor)
             ? patch.customBubbleColor
             : '';
+          if (isItemUnlocked(currentUser, `bubble:${nextBubble}`)) {
+            currentUser.customBubbleColor = nextBubble;
+          }
+        }
+        if (typeof patch.nameThemeId === 'string') {
+          const nextTheme = sanitizeText(patch.nameThemeId, 32) || 'classic';
+          if (isItemUnlocked(currentUser, `theme:${nextTheme}`)) {
+            currentUser.nameThemeId = nextTheme;
+          }
+        }
+        if (typeof patch.nameFontId === 'string') {
+          const nextFont = sanitizeText(patch.nameFontId, 32) || 'cairo';
+          if (isItemUnlocked(currentUser, `font:${nextFont}`)) {
+            currentUser.nameFontId = nextFont;
+          }
+        }
+        if (typeof patch.nameFrameId === 'string') {
+          const nextFrame = sanitizeText(patch.nameFrameId, 32) || 'none';
+          if (isItemUnlocked(currentUser, `frame:${nextFrame}`)) {
+            currentUser.nameFrameId = nextFrame;
+          }
+        }
+        if (typeof patch.customTextColor === 'string') {
+          const nextText =
+            /^#[0-9a-fA-F]{6}$/.test(patch.customTextColor) ||
+            /^grad:[a-z0-9_]{1,20}$/.test(patch.customTextColor)
+              ? patch.customTextColor
+              : '';
+          if (isItemUnlocked(currentUser, `text:${nextText}`)) {
+            currentUser.customTextColor = nextText;
+          }
         }
         currentUser.lastSeen = Date.now();
         broadcastAll({ type: 'user:updated', user: currentUser });
@@ -1327,8 +1871,11 @@ async function startServer() {
           target.starredBy = target.starredBy.filter((id) => id !== currentUser.id);
         } else {
           target.starredBy.push(currentUser.id);
+          if (target.id !== currentUser.id) {
+            target.coins = (typeof target.coins === 'number' ? target.coins : INITIAL_USER_COINS) + 10;
+          }
         }
-        target.stars = target.starredBy.length;
+        target.stars = target.starredBy.length + (target.contestWins || 0);
         broadcastAll({ type: 'user:updated', user: target });
         scheduleSave();
         return;
@@ -1416,11 +1963,148 @@ async function startServer() {
           return;
         }
         session.roomId = room.id;
+        const roomContest = state.activeContests[room.id];
         sendToWs(ws, {
           type: 'room:switched',
           roomId: room.id,
           messages: state.messages[room.id] || [],
+          activeContest: roomContest
+            ? {
+                id: roomContest.id,
+                roomId: roomContest.roomId,
+                type: roomContest.type,
+                question: roomContest.question,
+                prizeCoins: roomContest.prizeCoins,
+                createdBy: roomContest.createdBy,
+                createdAt: roomContest.createdAt,
+              }
+            : null,
+          contestWinners: state.contestWinners,
         });
+        return;
+      }
+
+      if (eventType === 'rewards:buy_item') {
+        const itemKey = typeof msg.itemKey === 'string' ? msg.itemKey.trim() : '';
+        if (!itemKey) return;
+        const price = getItemPrice(itemKey);
+        const alreadyOwned = isItemUnlocked(currentUser, itemKey);
+        const currentCoins =
+          typeof currentUser.coins === 'number' ? currentUser.coins : INITIAL_USER_COINS;
+
+        if (!alreadyOwned) {
+          if (currentCoins < price) {
+            sendToWs(ws, {
+              type: 'error',
+              message: `رصيدك غير كافٍ (${currentCoins} كوينز) — المطلوب ${price} كوينز`,
+            });
+            return;
+          }
+          currentUser.coins = currentCoins - price;
+          currentUser.unlockedItems = [...(currentUser.unlockedItems || []), itemKey];
+        }
+
+        // Auto-equip purchased or owned item
+        if (itemKey.startsWith('theme:')) {
+          currentUser.nameThemeId = itemKey.slice('theme:'.length);
+        } else if (itemKey.startsWith('font:')) {
+          currentUser.nameFontId = itemKey.slice('font:'.length);
+        } else if (itemKey.startsWith('frame:')) {
+          currentUser.nameFrameId = itemKey.slice('frame:'.length);
+        } else if (itemKey.startsWith('text:')) {
+          currentUser.customTextColor = itemKey.slice('text:'.length);
+        } else if (itemKey.startsWith('bubble:')) {
+          currentUser.customBubbleColor = itemKey.slice('bubble:'.length);
+        }
+
+        broadcastAll({ type: 'user:updated', user: currentUser });
+        sendToWs(ws, {
+          type: 'rewards:bought',
+          itemKey,
+          coins: currentUser.coins ?? currentCoins,
+        });
+        scheduleSave();
+        return;
+      }
+
+      if (eventType === 'rewards:spin_wheel') {
+        const nowTs = Date.now();
+        const lastSpin = currentUser.lastLuckSpinAt || 0;
+        const remainingMs = WHEEL_COOLDOWN_MS - (nowTs - lastSpin);
+        if (remainingMs > 0) {
+          const secs = Math.ceil(remainingMs / 1000);
+          sendToWs(ws, {
+            type: 'error',
+            message: `انتظر ${secs} ثانية قبل لفة الحظ القادمة`,
+          });
+          return;
+        }
+
+        const totalWeight = LUCK_WHEEL_SEGMENTS.reduce((sum, s) => sum + s.weight, 0);
+        let roll = Math.random() * totalWeight;
+        let chosen = LUCK_WHEEL_SEGMENTS[0];
+        for (const seg of LUCK_WHEEL_SEGMENTS) {
+          roll -= seg.weight;
+          if (roll <= 0) {
+            chosen = seg;
+            break;
+          }
+        }
+
+        const currentCoins =
+          typeof currentUser.coins === 'number' ? currentUser.coins : INITIAL_USER_COINS;
+        currentUser.coins = currentCoins + chosen.coins;
+        currentUser.lastLuckSpinAt = nowTs;
+        broadcastAll({ type: 'user:updated', user: currentUser });
+        sendToWs(ws, {
+          type: 'rewards:wheel_result',
+          segmentIndex: chosen.index,
+          coinsWon: chosen.coins,
+          label: chosen.label,
+          newBalance: currentUser.coins,
+          nextSpinAt: nowTs + WHEEL_COOLDOWN_MS,
+        });
+
+        if (chosen.coins >= 200) {
+          const sysMsg: ChatMessage = {
+            id: crypto.randomUUID(),
+            roomId: session.roomId,
+            senderId: 'system',
+            senderName: '🎡 عجلة الحظ',
+            senderAvatar: '',
+            senderRankId: 'site_owner',
+            senderRankName: 'الجوائز والحظ',
+            bubbleColor: '#78350f',
+            textColor: '#fde047',
+            type: 'system',
+            text: `🎉 مبروك لـ ${currentUser.name}! ربح ${chosen.coins} كوينز 🪙 من عجلة الحظ الفرعونية!`,
+            reactions: {},
+            createdAt: Date.now(),
+          };
+          if (!state.messages[session.roomId]) state.messages[session.roomId] = [];
+          state.messages[session.roomId].push(sysMsg);
+          broadcastRoom(session.roomId, { type: 'chat:message', message: sysMsg });
+        }
+        scheduleSave();
+        return;
+      }
+
+      if (eventType === 'rewards:answer_contest') {
+        const answerText = sanitizeText(msg.answer, 200);
+        const contest = state.activeContests[session.roomId];
+        if (!contest) {
+          sendToWs(ws, { type: 'error', message: 'لا توجد مسابقة نشطة حالياً في هذا الروم' });
+          return;
+        }
+        if (
+          answerText &&
+          contest.answer &&
+          normalizeArabicAnswer(answerText) === normalizeArabicAnswer(contest.answer)
+        ) {
+          awardContestWin(currentUser, session.roomId, contest);
+        } else {
+          sendToWs(ws, { type: 'error', message: 'إجابة غير صحيحة، حاول مرة أخرى!' });
+        }
         return;
       }
 
@@ -1503,8 +2187,7 @@ async function startServer() {
         }
 
         const bubbleColor = currentUser.customBubbleColor || rank.bubbleColor;
-        const textColor =
-          bubbleColor.toLowerCase() === '#ffffff' ? '#000000' : rank.textColor;
+        const textColor = currentUser.customTextColor || '';
 
         const chatMsg: ChatMessage = {
           id: crypto.randomUUID(),
@@ -1540,6 +2223,32 @@ async function startServer() {
         }
         lastMessageTime.set(`${currentUser.id}:${room.id}`, Date.now());
         broadcastRoom(room.id, { type: 'chat:message', message: chatMsg });
+
+        // Check if message answers an active trivia contest OR asks the Question Bot for a question
+        if (msgType === 'text' && !currentUser.isBot) {
+          const activeContest = state.activeContests[room.id];
+          if (
+            activeContest &&
+            activeContest.answer &&
+            normalizeArabicAnswer(filteredText) === normalizeArabicAnswer(activeContest.answer)
+          ) {
+            awardContestWin(currentUser, room.id, activeContest);
+          } else if (
+            !activeContest &&
+            state.botSettings.quizBotEnabled &&
+            (isMessageAddressingBot(
+              filteredText,
+              QUIZ_BOT_ID,
+              state.users[QUIZ_BOT_ID]?.name || state.botSettings.quizBotName,
+              chatMsg.replyTo?.senderName,
+              ['بوت الاسئله', 'بوت الأسئلة', 'سؤال جديد', 'اسالني', 'اسألني']
+            ) ||
+              normalizeArabicAnswer(filteredText) === 'سؤال')
+          ) {
+            askQuestionFromQuizBot(room.id);
+          }
+        }
+
         scheduleSave();
 
         if (msgType === 'text' && !currentUser.isBot) {
@@ -1825,8 +2534,7 @@ async function startServer() {
 
         const rank = getRank(currentUser.rankId);
         const bubbleColor = currentUser.customBubbleColor || rank.bubbleColor;
-        const textColor =
-          bubbleColor.toLowerCase() === '#ffffff' ? '#000000' : rank.textColor;
+        const textColor = currentUser.customTextColor || '';
 
         const pm: PrivateMessage = {
           id: crypto.randomUUID(),
@@ -2021,6 +2729,25 @@ async function startServer() {
       }
     });
   });
+
+  // Automatic Question Bot Scheduler: posts a new question periodically in active rooms
+  setInterval(() => {
+    if (!state.botSettings.quizBotEnabled) return;
+    const intervalMs = Math.max(20, state.botSettings.quizIntervalSeconds || 90) * 1000;
+    const nowTs = Date.now();
+    for (const room of state.rooms) {
+      if (room.isLocked) continue;
+      if (state.activeContests[room.id]) continue;
+      const hasHumanOnline = Array.from(clients).some(
+        (c) => c.roomId === room.id && c.userId && state.users[c.userId] && !state.users[c.userId].isBot
+      );
+      if (!hasHumanOnline) continue;
+      const lastAsked = lastQuizAskedAtByRoom.get(room.id) || 0;
+      if (nowTs - lastAsked >= intervalMs) {
+        askQuestionFromQuizBot(room.id);
+      }
+    }
+  }, 15000);
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`Chat server running at http://0.0.0.0:${PORT}`);
